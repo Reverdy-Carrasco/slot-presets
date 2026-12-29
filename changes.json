@@ -1,0 +1,3 @@
+{"changes": [
+  {"version": 1, "date": "2026-12-29", "items": ["First version: save a whole slot, sound and sequencer, and load it on any slot.", "Slot presets have their own list, with folders.", "Each slot that plays a slot preset keeps its own sequencer."]}
+]}

@@ -1,0 +1,117 @@
+{
+ "schema": 2,
+ "id": "op1f-1.7.3-slot-presets",
+ "device": "OP-1 Field",
+ "firmware_version": "1.7.3+0",
+ "cpu": "bf703",
+ "about": [
+  "The six places where the pack `slot presets` changes OS 1.7.3+0 of the OP-1 Field. No byte of the firmware is in this file.",
+  "tools/table_build.py writes slot_presets_table.s from it."
+ ],
+ "stock_sha256": "d134eb1ac7ad88e8370d988329cd5d7419f016005b1d269034f9cf7166fad0ec",
+ "stock_bytes": 2079016,
+ "module_base": "0x8d2e4234",
+ "reserved_bytes": 2097152,
+ "patches": [
+  {
+   "address": "0x8c0d5de4",
+   "length": 8,
+   "sum": "0x10c4e878",
+   "group": "slot presets",
+   "name": "The entry of the synth's opening of its list of sounds (shift and a slot)."
+  },
+  {
+   "address": "0x8c0b6f0c",
+   "length": 8,
+   "sum": "0x10c4e878",
+   "group": "slot presets",
+   "name": "The entry of the drum's opening of its list of sounds (shift and a slot)."
+  },
+  {
+   "address": "0x8c0d620c",
+   "length": 8,
+   "sum": "0xd633e586",
+   "group": "slot presets",
+   "name": "The entry of the synth's opening of its list of engines (shift and T1)."
+  },
+  {
+   "address": "0x8c0b7490",
+   "length": 8,
+   "sum": "0xd633e586",
+   "group": "slot presets",
+   "name": "The entry of the drum's opening of its list for shift and T1."
+  },
+  {
+   "address": "0x8c0ce6dc",
+   "length": 8,
+   "sum": "0x2feb443b",
+   "group": "slot presets",
+   "name": "The entry of the key loop's count of a slot key held."
+  },
+  {
+   "address": "0x8c0cdebc",
+   "length": 8,
+   "sum": "0x56c29509",
+   "group": "slot presets",
+   "name": "The entry of the save of a sound at the end of that count."
+  }
+ ],
+ "image": [],
+ "tables": [
+  {
+   "file": "examples/slot-presets/slot_presets_table.s",
+   "part": "slot presets",
+   "symbol": "op1f_boot_table",
+   "entries": [
+    {
+     "address": "0x8c0d5de4",
+     "form": "jump",
+     "target": "slot_presets_slots",
+     "room": "slot_presets_room_slots_synth",
+     "copies": 8,
+     "does": "Opens the slot presets once there are some; else the unit's list, through the room."
+    },
+    {
+     "address": "0x8c0b6f0c",
+     "form": "jump",
+     "target": "slot_presets_slots",
+     "room": "slot_presets_room_slots_drum",
+     "copies": 8,
+     "does": "The same for the drum."
+    },
+    {
+     "address": "0x8c0d620c",
+     "form": "jump",
+     "target": "slot_presets_sounds",
+     "room": "slot_presets_room_sounds_synth",
+     "copies": 8,
+     "does": "Opens the sounds and the engines in one list once there are slot presets; else the unit's list, through the room."
+    },
+    {
+     "address": "0x8c0b7490",
+     "form": "jump",
+     "target": "slot_presets_sounds",
+     "room": "slot_presets_room_sounds_drum",
+     "copies": 8,
+     "does": "The same for the drum."
+    },
+    {
+     "address": "0x8c0ce6dc",
+     "form": "jump",
+     "target": "slot_presets_tick",
+     "room": "slot_presets_room_tick",
+     "copies": 8,
+     "does": "Tells the count of T1 held, switches a sequencer the pack asks for, then goes on through the room."
+    },
+    {
+     "address": "0x8c0cdebc",
+     "form": "jump",
+     "target": "slot_presets_save",
+     "room": "slot_presets_room_save",
+     "copies": 8,
+     "does": "Saves the slot as a slot preset; the save of a sound goes on through the room for T1."
+    }
+   ]
+  }
+ ]
+}

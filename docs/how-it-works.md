@@ -1,0 +1,21 @@
+# How it works
+
+A sound saved by the unit already holds the engine, the envelope, the effect and the LFO. Only the sequencer was missing. This pack keeps the two side by side, and shows them in the unit's own browser, with rows of its own.
+
+It changes six places of the firmware, each the entry of a function. The loader checks each place before changing it. Addresses are for the stock `os.ldr` 1.7.3, SHA-256 `d134eb1ac7ad88e8370d988329cd5d7419f016005b1d269034f9cf7166fad0ec`.
+
+| Address | What the pack does there |
+|---|---|
+| `0x8c0d5de4`, `0x8c0b6f0c` | SHIFT + slot, synth and drum: opens the slot presets |
+| `0x8c0d620c`, `0x8c0b7490` | SHIFT + T1, synth and drum: opens engines and sounds in one list |
+| `0x8c0ce6dc` | The count of a slot key held: tells it of T1 held |
+| `0x8c0cdebc` | The save at the end of that count: saves a slot preset, or a sound for T1 |
+
+Source: `slot_presets.cpp`, `slot_presets.s`.
+
+- **The sound** is written and read by open-field (`op1f_sound_save`, `op1f_sound_load`), with its sample and what other packs keep on it.
+- **The sequencer** is a file beside it: its type, on or off, and the JSON the firmware itself writes for that sequencer in `user/op1.json`.
+- **A sequencer for each slot.** At a change of slot, the one that plays is written to `user/pf/slot-seq/`, and the new slot's is read. `0` in a file's name is the shared one, `1` to `8` a slot's.
+- **Keys and knobs in the list.** The browser's controller is one object, made once. At the first list, the pack gives it a copy of its table of functions, with three of ours in it. They pass on every list that is not our own.
+- **Files.** `<folder>/<name>.json` is the sound, `.raw` its sample, `.seq` the sequencer.
+- **Threads.** The browser, the popup and the switch of a sequencer run on the key thread. Files and the sequencers' data belong to the display thread.
