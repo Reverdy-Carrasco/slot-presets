@@ -68,7 +68,7 @@ With the pack tape recall, each tape keeps its slots' sequencers.
 
 In the MTP mode, a tape's folder holds `sequencers.json`, with the sequencers of its slots. Copy the whole folder to keep them with the tape.
 
-> Set IMPORT/EXPORT of the pack tape recall to ON, for the export and for the import.
+> The sequencers come back with the tape's sounds. This needs a version of the pack tape recall that exports sounds: version 9 does not.
 
 ## Good to know
 

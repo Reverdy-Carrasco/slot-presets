@@ -44,9 +44,11 @@ If the next slot uses another type of sequencer, the sequence stops: play a note
 
 ## Export and import a tape
 
+> **Not complete with the published tape recall.** The sequencers of an imported tape come back with its sounds, and tape recall 9, the published version, does not export sounds. This part waits for a version of tape recall that does.
+
 In the MTP mode, each tape's folder also shows `sequencers.json`: the sequencers of its 16 slots. Copy the whole folder, and they travel with the tape, to the same unit or to another one.
 
-- Set **IMPORT/EXPORT** of **tape recall** to **ON**, for the export and for the import: it carries the sounds, and the sequencers come back with them.
+- With a tape recall that exports sounds, turn that setting on for the export and for the import.
 - An imported tape is independent of the one it came from. So is a copy made on the unit.
 
 ## Install
@@ -63,10 +65,10 @@ If the unit does not start, hold `Help` at boot to disable all packs, then delet
 - **Engines, effects and LFOs from other packs** are saved with the sound, by open-field itself.
 - **Sequencers from other packs:** a slot preset recalls which one was chosen, and whether it was on. It does not keep its notes.
 - [fx presets](https://github.com/Reverdy-Carrasco/fx-presets), [lfo presets](https://github.com/Reverdy-Carrasco/lfo-presets) and [sequencer presets](https://github.com/Reverdy-Carrasco/sequencer-presets) work beside it.
-- **tape recall**: works beside it; the sequencers follow the tape.
+- **tape recall**: works beside it, version 9 included; the sequencers follow the tape.
 - **seqslots** also gives each slot a sequencer. The two have not been tried together: use one or the other.
 
-Version 5 was tried on an OP-1 Field, export and import of a tape included.
+Version 5 was tried on an OP-1 Field, export and import of a tape included, with a tape recall not published yet.
 
 ## Checked in the emulator
 
