@@ -22,7 +22,7 @@ op1f_card_slot_presets_level:
 .global op1f_card_slot_presets
 .type op1f_card_slot_presets, STT_OBJECT
 op1f_card_slot_presets:
-    .long 0x44524143, 64, 7, 2
+    .long 0x44524143, 64, 7, 4
     .ascii "slot presets"
     .fill 4, 1, 0
     .long slot_presets_frame
@@ -32,7 +32,7 @@ op1f_card_slot_presets:
     .long op1f_card_slot_presets_folders
     .long 3
     .long op1f_card_slot_presets_asks
-    .long 4
+    .long 3
 .size op1f_card_slot_presets, .-op1f_card_slot_presets
 .global op1f_card_slot_presets_folders
 .type op1f_card_slot_presets_folders, STT_OBJECT
@@ -58,8 +58,7 @@ op1f_card_slot_presets_folders:
 op1f_card_slot_presets_asks:
     .long 4, 36, op1f_card_slot_presets_ask_0
     .long 4, 36, op1f_card_slot_presets_ask_1
-    .long 10, 708, op1f_card_slot_presets_ask_2
-    .long 6, 324, op1f_card_slot_presets_ask_3
+    .long 6, 324, op1f_card_slot_presets_ask_2
 .size op1f_card_slot_presets_asks, .-op1f_card_slot_presets_asks
 .global op1f_card_slot_presets_ask_0
 .type op1f_card_slot_presets_ask_0, STT_OBJECT
@@ -86,31 +85,6 @@ op1f_card_slot_presets_ask_1:
 .global op1f_card_slot_presets_ask_2
 .type op1f_card_slot_presets_ask_2, STT_OBJECT
 op1f_card_slot_presets_ask_2:
-    .long 708
-    .ascii "slot_presets"
-    .fill 4, 1, 0
-    .long 0
-    .long 0
-    .long 0
-    .long 1
-    .ascii "SEQ"
-    .fill 13, 1, 0
-    .long 513
-    .ascii "SLOT"
-    .fill 4, 1, 0
-    .ascii "SHARED"
-    .fill 2, 1, 0
-    .fill 8, 1, 0
-    .fill 8, 1, 0
-    .fill 8, 1, 0
-    .fill 8, 1, 0
-    .fill 8, 1, 0
-    .fill 8, 1, 0
-    .fill 588, 1, 0
-.size op1f_card_slot_presets_ask_2, .-op1f_card_slot_presets_ask_2
-.global op1f_card_slot_presets_ask_3
-.type op1f_card_slot_presets_ask_3, STT_OBJECT
-op1f_card_slot_presets_ask_3:
     .long 324
     .ascii "slot_presets"
     .fill 4, 1, 0
@@ -125,4 +99,4 @@ op1f_card_slot_presets_ask_3:
     .fill 15, 1, 0
     .long 3
     .fill 216, 1, 0
-.size op1f_card_slot_presets_ask_3, .-op1f_card_slot_presets_ask_3
+.size op1f_card_slot_presets_ask_2, .-op1f_card_slot_presets_ask_2

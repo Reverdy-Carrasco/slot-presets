@@ -34,13 +34,13 @@ SHIFT + slot now opens the slot presets, so the unit's sounds moved to T1:
 
 On a stock unit, the eight slots share one sequencer: it keeps playing when you change slot.
 
-With this pack, **a slot that plays a slot preset has its own sequencer**. Leave the slot and its sequencer is put aside; come back and it returns, with your changes, after a restart too. The other slots still share one.
+With this pack, **each slot has its own sequencer, or none**. Leave the slot and its sequencer is put aside; come back and it returns, with your changes, after a restart too. A slot without one stays silent: its SEQ page opens on ENDLESS, empty. It gets its own as soon as you turn it on or pick another type.
 
-With **tape recall**, which gives each tape its own sounds, each tape keeps its slots' sequencers too.
+A slot preset saved without a sequencer loads without one.
+
+With **tape recall**, which gives each tape its own sounds, each tape keeps its slots' sequencers too. A new tape begins with the sounds and the sequencers that play.
 
 If the next slot uses another type of sequencer, the sequence stops: play a note to start the new one.
-
-To keep one sequencer for all slots, set **SEQ** to **SHARED** in the PACKS settings (SHIFT + COM, T1). Loading a slot preset then replaces that one sequencer.
 
 ## Install
 
@@ -59,7 +59,7 @@ If the unit does not start, hold `Help` at boot to disable all packs, then delet
 - **tape recall**: works beside it; the sequencers follow the tape.
 - **seqslots** also gives each slot a sequencer. The two have not been tried together: use one or the other.
 
-Version 2 was tried on an OP-1 Field.
+Version 4 was tried on an OP-1 Field.
 
 ## Checked in the emulator
 
@@ -78,7 +78,8 @@ Version 2 was tried on an OP-1 Field.
 - The screen can freeze for a moment when the sequencer changes with the slot: up to 87 ms measured, with FINGER.
 - PATTERN: its direction is not kept over a restart. The stock unit does the same.
 - Not tried yet: copying a tape while slot presets are loaded.
-- Coming from version 1, the sequencers already kept go to the tape loaded at the first start. On other tapes, load the slot presets again once.
+- Coming from version 1 or 2, the sequencer the slots shared goes to the slot in play at the first start; the others that used it are empty.
+- An exported tape does not carry its sequencers yet: they stay on the unit, in `user/pf/slot-seq/`.
 
 Presets are files in `user/pf/slot-synth/` and `user/pf/slot-drum/`. They stay there if you remove the pack.
 

@@ -14,9 +14,8 @@
 // sample and what other packs keep on it. The sequencer lies beside it: its type, on or off, and the JSON the unit itself
 // writes for it in user/op1.json.
 //
-// A sequencer a slot. A slot that plays a slot preset has a sequencer of its own from then on: leaving it puts the
-// sequencer aside, coming back brings it again, with what was changed. The other slots share one, as the unit has it. The
-// option SEQ (SLOT, SHARED) turns this off.
+// A sequencer a slot. Leaving a slot puts its sequencer aside, coming back brings it again, with what was changed, or none:
+// a slot nobody gave a sequencer has it off, with nothing in it.
 //
 // Tapes. The unit's sounds stay when the tape changes; "tape recall" gives each tape its own. So what a slot plays is kept
 // by tape, under an id that lies with the tape, and a slot takes the new tape's only when a sound is loaded onto it that
@@ -127,6 +126,7 @@ static volatile u32 want[2], want_slot[2];                          // a preset 
 static volatile u32 save_ask, save_place;                           // a slot to save, counted by the key thread
 static volatile u32 claims;                                         // the slots the owner gave a sound himself, by our lists
 static volatile u32 tape_write;                                     // the tape's file to be written: it holds a new id
+static volatile u32 seq_missed;                                     // a switch that found the other side in play, one bit a side
 static volatile u32 seq_ask, seq_side, seq_type, seq_on;            // a sequencer for the key thread to switch to
 
 // The names slot_presets.s and the table of changes call these by.
@@ -667,8 +667,34 @@ extern "C" void slot_presets_turn(u32 c, u32 knob, int turn) {
 // goes to us. T1 held is told to that count as the key of the slot in play, and its save goes on to the unit's own.
 static volatile u32 t1_held;
 static u32 t1_told;                                                 // the slot told for T1, from 1
+// A slot change is met by the frame function, which first writes the sequencer left: until then that one would go on, on the
+// new slot. So as a slot's key goes down the word its player asks at every step is cleared (the key may come on the audio
+// thread: no call). The key loop's next pass switches it off as the unit does, or, where the new slot has the same type and
+// a note held goes on, lets it play again once the new slot's is there.
+#define SEQ_PLAYS(side) B((side) ? 0x84d1ccc8u : 0x84d1ccc9u)
+static volatile u32 live_slot[2];                                   // the slot whose sequencer the unit plays, from 1; 0 not known yet
+static volatile u32 muted[2];                                       // switched off here: whether it was on is in kept.on
+static volatile u32 hushed[2];                                      // the word cleared, the rest to come
+enum { KIND_OFF = 0xff };
+static volatile u8 kinds[16];                                       // a slot's sequencer as last left: its type from 1, off, 0 not known
+static bool leaves(u32 side, u32 slot) { return slot < 8u && live_slot[side] != 0u && live_slot[side] != slot + 1u && SEQ_ON(side) != 0u; }
+static void mute() {
+    if (MODE_WORD > 1u) return;
+    u32 side = SIDE, slot = SLOT(side);
+    if (leaves(side, slot)) {
+        if (seq_ask != 0u) return;
+        if (kinds[side * 8u + slot] == (u8)(SEQ_PICKED(side) + 1u)) { hushed[side] = 1; SEQ_PLAYS(side) = 0; return; }
+        muted[side] = 1;                                            // first: the frame function asks it after SEQ_ON
+        FN(VPU, 0x8c0c11b8u)((void*)MANAGER, 0);
+        hushed[side] = 0;
+    } else if (hushed[side] != 0u && seq_ask == 0u) { hushed[side] = 0; SEQ_PLAYS(side) = SEQ_ON(side); }   // the new slot's is there, or the slot did not change
+}
 extern "C" int slot_presets_input(const Op1fInput* e) OP1F_NAMED("slot_presets_input");
 extern "C" int slot_presets_input(const Op1fInput* e) {
+    if (e->what == (u32)OP1F_DOWN && (e->mode <= 1u || e->mode == 7u) && MODE_WORD <= 1u && seq_ask == 0u) {
+        u32 side = SIDE, slot = e->key >= 45u && e->key <= 47u ? e->key - 45u : e->key >= 16u && e->key <= 20u ? e->key - 13u : 8u;
+        if (leaves(side, slot)) { hushed[side] = 1; SEQ_PLAYS(side) = 0; return 0; }
+    }
     if (e->key != 6u || e->what == (u32)OP1F_TURN) return 0;
     if (e->what == (u32)OP1F_DOWN && e->mode <= 1u) { t1_held = 1; return OP1F_SEEN; }
     t1_held = 0;
@@ -699,9 +725,10 @@ extern "C" u32 slot_presets_tick() {
                 FN(VPU, 0x8c0c14c4u)((void*)MANAGER, type);
             }
             if ((SEQ_ON(side) != 0u) != (seq_on != 0u)) FN(VPU, 0x8c0c11b8u)((void*)MANAGER, seq_on);
-        }
+        } else seq_missed = seq_missed | 1u << seq_side;
         seq_ask = 0;
     }
+    mute();
     return FN(U0, slot_presets_room_tick)();
 }
 extern "C" void slot_presets_save(u32 slot) {
@@ -826,7 +853,8 @@ static bool whole(u32 seq, Json* j) {                               // the unit'
     case FINGER: return number(j, "swing") && number(j, "pm") && list_of(j, "length", 14) && list_of(j, "notes", 896);
     case SKETCH: return number(j, "length") && JSON_HAS(j, "points") && kind(JSON_AT(j, "points")) == 4u && number_of(j, "length") >= 0 && number_of(j, "length") <= 1024;
     case ARPEGGIO: return number(j, "timing") && number(j, "length") && number(j, "octave");
-    case ENDLESS: return number(j, "timing") && number(j, "swing") && JSON_HAS(j, "steps") && kind(JSON_AT(j, "steps")) == 6u && number(j, "euclidean_offset");
+    case ENDLESS: return number(j, "timing") && number(j, "swing") && JSON_HAS(j, "steps") && (kind(JSON_AT(j, "steps")) == 6u || kind(JSON_AT(j, "steps")) == 0u) &&   // no step: the unit writes null
+        number(j, "euclidean_offset");
     }
     return false;
 }
@@ -866,6 +894,50 @@ static bool give(u32 seq, u32 side, Json* j) {                      // JSON into
     return true;
 }
 
+// A sequencer with nothing in it: no note, its settings as on a new unit.
+static bool empty(u32 seq, u32 side) {
+    if (seq == (u32)FINGER) {                                       // 14 patterns of 32 steps of two notes, each a note and how hard: as its load leaves them
+        u32 object = object_of(seq, side);
+        for (u32 i = 0; i < 896u; ++i) { B(object + 0x10 + i * 2u) = 0xff; B(object + 0x11 + i * 2u) = 0x7f; }
+        for (u32 i = 0; i < 14u; ++i) W(object + 0x710 + i * 4u) = 16;
+        W(object + 0x748) = 50;
+        W(object + 0x74c) = 1;
+        NOTIFY((void*)object);
+        return true;
+    }
+    Json j, list, v;
+    JSON_MAKE(&j, 7);
+    JSON_MAKE(&list, 6);
+    const char* key = 0;
+    if (seq != (u32)TOMBOLA) number_in(&j, "swing", 50);
+    switch (seq) {
+    case PATTERN:                                                   // without "version": a number a row, a bit a step
+        for (u32 i = 0; i < 16u; ++i) { JSON_NUMBER(&v, 0); JSON_PUSH(&list, &v); JSON_END(&v); }
+        key = "notes";
+        number_in(&j, "length", 16); number_in(&j, "start", 0); number_in(&j, "pm", 2);
+        break;
+    case ENDLESS:
+        key = "steps";
+        number_in(&j, "timing", 24); number_in(&j, "playmode", 2); number_in(&j, "euclidean", 0); number_in(&j, "euclidean_offset", 0);
+        break;
+    case TOMBOLA:
+        key = "balls";
+        number_in(&j, "gravity", 0x41a00000); number_in(&j, "bounce", 0x3f5eb852); number_in(&j, "speed", 0); number_in(&j, "turn", 0);
+        break;
+    case SKETCH:
+        JSON_TEXT(&v, ""); JSON_SET(JSON_AT(&j, "points"), &v); JSON_END(&v);
+        number_in(&j, "length", 0); number_in(&j, "gridtype", 0); number_in(&j, "speed", 2);
+        break;
+    case ARPEGGIO:
+        number_in(&j, "length", 12); number_in(&j, "octave", 1); number_in(&j, "op", 0); number_in(&j, "skip", 1); number_in(&j, "sm", 0); number_in(&j, "timing", 48);
+        break;
+    }
+    if (key != 0) JSON_SET(JSON_AT(&j, key), &list);
+    bool done = give(seq, side, &j);
+    JSON_END(&list);
+    JSON_END(&j);
+    return done;
+}
 
 // A sequencer as a file: its type, whether it is on, its data where it is one of the unit's own.
 static int own_type(const char* name) {
@@ -882,15 +954,16 @@ static int type_named(const char* name) {                           // also anot
     const char* back = SEQ_NAME(type);                              // a name not known answers ENDLESS
     return back != 0 && same(back, name) ? (int)type : -1;
 }
-static bool capture(u32 side, const char* path) {
-    const char* name = SEQ_NAME(SEQ_PICKED(side));
+static bool is_on(u32 side);
+static bool capture(u32 side, const char* path, u32 type) {
+    const char* name = SEQ_NAME(type);
     if (name == 0) return false;
     Json out, v;
     JSON_MAKE(&out, 7);
     JSON_TEXT(&v, name);
     JSON_SET(JSON_AT(&out, "type"), &v);
     JSON_END(&v);
-    number_in(&out, "on", SEQ_ON(side) != 0u ? 1 : 0);
+    number_in(&out, "on", is_on(side) ? 1 : 0);
     int own = own_type(name);
     if (own >= 0 && own != (int)HOLD) {
         if (take((u32)own, side, &v)) JSON_SET(JSON_AT(&out, "data"), &v);
@@ -907,7 +980,9 @@ static bool capture(u32 side, const char* path) {
     if (!done) op1f_log(2, LOG, __LINE__, "'%s' not written", path);
     return done;
 }
-static bool apply(u32 side, const char* path) {                     // false: no such file, or none of ours
+static void on_asked(u32 side, u32 on);
+static u32 applied;                                                 // the type of the last one, as a bit; none for another pack's
+static bool apply(u32 side, const char* path, bool aside = false) {   // aside: its data alone, the one in play stays;                    // false: no such file, or none of ours
     if (FILE_SIZE(path) <= 0) return false;
     Json j;
     JSON_MAKE(&j, 0);
@@ -918,9 +993,12 @@ static bool apply(u32 side, const char* path) {                     // false: no
         if (type < 0) op1f_log(2, LOG, __LINE__, "the sequencer '%s' is not on the unit", name);
         else {
             if (own >= 0 && own != (int)HOLD && JSON_HAS(&j, "data")) done = give((u32)own, side, (Json*)JSON_AT(&j, "data")); else done = true;
+            applied = own >= 0 && own != (int)HOLD ? 1u << (u32)own : 0u;
+            if (aside) { JSON_END(&j); return done; }
             seq_side = side;
             seq_type = (u32)type;
             seq_on = number(&j, "on") && number_of(&j, "on") != 0 ? 1u : 0u;
+            on_asked(side, seq_on);
             seq_ask = 1;                                            // last: the key thread looks at it first
             KEY_THREAD_WAKE();
         }
@@ -931,19 +1009,21 @@ static bool apply(u32 side, const char* path) {                     // false: no
 
 // ---- The files, on the display thread -------------------------------------------------------------------------------
 
-// What each slot plays: the slot preset, and whether the slot has a sequencer of its own, in which file. `file` is the tape
-// whose file it is, 0 one of version 1. All sixteen are kept in slots.bin, and by tape in t<id>.bin.
-struct Plays { u16 file; u8 own, pad; char folder[20], name[NAME]; };
+// What each slot plays: the slot preset, and its sequencer. `own` 0: the slot has none, which is a sequencer off with nothing
+// in it. `file` is the tape whose files hold it, 0 one of version 1; `types` the types with a file beside the one in play. All sixteen are kept in slots.bin, and by tape in t<id>.bin.
+struct Plays { u16 file; u8 own, types; char folder[20], name[NAME]; };
 struct Kept {
     u32 mark;
     u16 tape, next;                                                 // the tape's id, 0 none; the last id given
-    u8 live[2], on[2];                                              // whose sequencer the unit plays: 0 the shared one, 1 to 8 a slot's; is it on
+    u8 live[2], on[2];                                              // the slot whose sequencer the unit plays, from 1; is it on
     u16 since[16];                                                  // the tape a slot's sound came with
     Plays slot[16];
+    u8 full[2], used[2];                                            // types with something in the unit's memory; those of them the slot in play used since their file
 };
+enum { KEPT_2 = sizeof(Kept) - 4 };                                 // version 2's ends before `full`
 struct Kept1 { u32 mark; u8 own[2], live[2]; char folder[16][20], name[16][NAME]; };   // version 1
 struct ByTape { u32 mark; Plays slot[16]; };
-enum : u32 { MARK_1 = 0x31505453u, MARK = 0x32505453u, MARK_TAPE = 0x54505453u };
+enum : u32 { MARK_1 = 0x31505453u, MARK_2 = 0x32505453u, MARK = 0x33505453u, MARK_TAPE = 0x54505453u };
 static_assert(sizeof(Plays) == 48 && sizeof(Kept1) == 712, "the files as written");
 static const char TAPE_KEY[] = "slot_presets_tape";
 static Kept kept;
@@ -969,15 +1049,22 @@ static bool preset_seq(char* path, u32 p) {
 }
 static bool live_path(char* path, u32 side, u32 whose) {
     char file[32];
-    u32 tape = whose != 0u ? kept.slot[side * 8u + whose - 1u].file : 0u;
+    u32 tape = kept.slot[side * 8u + whose - 1u].file;
     if (tape != 0u) PRINT(file, sizeof file, "t%i-%s-%i.json", tape, side ? "drum" : "synth", whose);
     else PRINT(file, sizeof file, "%s-%i.json", side ? "drum" : "synth", whose);
     return path_in(path, PLACE_SEQS, file);
 }
 
-// The sequencer that plays put aside, and another's brought: whose sequencer a slot plays, once a frame.
-static bool per_slot() { return op1f_option(CARD, 0) == 0; }
+// The sequencer that plays put aside, and another's brought: each slot has its own, or none. The unit's memory holds one of
+// each type a side, so a slot's other types come and go too: one a frame, behind the one in play.
+enum : u32 { ALL_TYPES = (1u << HOLD) - 1u };
+static bool is_on(u32 side) { bool on = SEQ_ON(side) != 0u; return muted[side] != 0u ? kept.on[side] != 0u : on; }
+static u32 pend[2];                                                 // types in the memory that are not yet the slot's in play
+static u32 picked_was[2], picked_since[2], now_ms;
+static void on_asked(u32 side, u32 on) { kept.on[side] = (u8)on; kept_dirty = 1; }   // known before it is so: the slot may be left first
 static bool any_own() { for (u32 i = 0; i < 16u; ++i) if (kept.slot[i].own != 0u) return true; return false; }
+static u32 picked_bit(u32 side) { u32 t = SEQ_PICKED(side); return t < (u32)HOLD ? 1u << t : 0u; }
+static u32 lowest(u32 bits) { u32 t = 0; while (!(bits >> t & 1u)) ++t; return t; }
 static u32 tape_untold;                                             // the id is not with the tape yet
 static void need_tape() {                                           // a slot has something to keep: the tape gets an id
     if (kept.tape != 0u) return;
@@ -987,42 +1074,99 @@ static void need_tape() {                                           // a slot ha
     for (u32 i = 0; i < 16u; ++i) kept.since[i] = kept.tape;
     kept_dirty = 1;
 }
-static void keep_live(u32 side) {                                   // the one that plays now, into its file
-    u32 whose = kept.live[side];
+static bool type_path(char* path, u32 i, u32 type) {                // a slot's type that is not in play
+    char file[40];
+    PRINT(file, sizeof file, "t%i-%s-%i-%s.json", kept.slot[i].file, i >> 3 ? "drum" : "synth", (i & 7u) + 1u, OWN[type]);
+    return path_in(path, PLACE_SEQS, file);
+}
+static void bring_type(u32 side, u32 t) {                           // one type of the slot in play into the memory, or emptied
+    u32 i = side * 8u + kept.live[side] - 1u, bit = 1u << t;
     char path[96];
-    if (whose != 0u) {                                              // the tape its sound came with, which is not always the one loaded
-        need_tape();
-        u32 i = side * 8u + whose - 1u;
-        kept.slot[i].file = kept.since[i];
-        kept_dirty = 1;
+    pend[side] &= ~bit;
+    if (t == (u32)TOMBOLA && SEQ_PICKED(side ^ 1u) == (u32)TOMBOLA) return;   // the unit has one, for both sides
+    bool got = (kept.slot[i].types & bit) != 0u && type_path(path, i, t) && apply(side, path, true);
+    if (!got) empty(t, side);
+    u8 full = (u8)(got ? kept.full[side] | bit : kept.full[side] & ~bit);
+    if (full != kept.full[side]) { kept.full[side] = full; kept_dirty = 1; }
+}
+static void keep_type(u32 side, u32 t) {                            // one type the slot used, not in play now, into its file
+    u32 i = side * 8u + kept.live[side] - 1u, bit = 1u << t;
+    char path[96];
+    kept.used[side] = (u8)(kept.used[side] & ~bit);
+    kept_dirty = 1;
+    if (type_path(path, i, t) && capture(side, path, t)) kept.slot[i].types = (u8)(kept.slot[i].types | bit);
+}
+static void files_of(u32 i, u32 tape) {                             // the slot's files go by this tape from now on
+    if (kept.slot[i].file == tape) return;
+    u32 side = i >> 3;
+    if (kept.live[side] == (i & 7u) + 1u) {                         // all of them to be written again
+        while (pend[side] & kept.slot[i].types) bring_type(side, lowest(pend[side] & kept.slot[i].types));
+        kept.used[side] = (u8)(kept.used[side] | kept.slot[i].types);
     }
-    if (live_path(path, side, whose)) capture(side, path);
+    kept.slot[i].file = (u16)tape;
+    kept_dirty = 1;
+}
+static void keep_live(u32 side) {                                   // the one that plays now, into its files
+    u32 whose = kept.live[side], i = side * 8u + whose - 1u;
+    char path[96];
+    if (whose == 0u || kept.slot[i].own == 0u) return;              // none
+    need_tape();
+    files_of(i, kept.since[i]);                                     // the tape its sound came with, which is not always the one loaded
+    while (kept.used[side] & ~picked_bit(side)) keep_type(side, lowest(kept.used[side] & ~picked_bit(side)));
+    kinds[i] = is_on(side) ? (u8)(SEQ_PICKED(side) + 1u) : (u8)KIND_OFF;
+    if (live_path(path, side, whose)) capture(side, path, SEQ_PICKED(side));
 }
 static void leave_for(u32 side, u32 whose) {                        // the one that plays now kept; `whose` plays from here on
     if (stale[side] != 0u) stale[side] = 0; else if (kept.live[side] == whose) return; else keep_live(side);
     kept.live[side] = (u8)whose;
+    live_slot[side] = whose;
+    muted[side] = 0;
+    kept.used[side] = 0;
+    pend[side] = kept.full[side] | kept.slot[side * 8u + whose - 1u].types;
     wake_on[side] = 0;
     kept_dirty = 1;
 }
-static void give_own(u32 side, u32 slot) {                          // a slot preset loaded or saved: the slot has a sequencer of its own
+static void in_play(u32 side) {                                     // the type just brought is the one in play
+    pend[side] &= ~applied;
+    kept.full[side] = (u8)(kept.full[side] | applied);
+    kept.used[side] = (u8)(kept.used[side] | applied);
+    kept_dirty = 1;
+}
+static void give_own(u32 side, u32 slot) {                          // a slot preset loaded or saved: it is this tape's
+    u32 i = side * 8u + slot;
     need_tape();
-    leave_for(side, slot + 1u);
-    kept.slot[side * 8u + slot].own = 1;
-    kept.slot[side * 8u + slot].file = kept.since[side * 8u + slot] = kept.tape;
+    if (kept.live[side] != slot + 1u || stale[side] != 0u) leave_for(side, slot + 1u);
+    if (kept.slot[i].own == 0u) { kept.slot[i].own = 1; kept.slot[i].types = 0; }
+    files_of(i, kept.tape);
+    kept.since[i] = kept.tape;
 }
 static void follow_slot() {
     u32 side = SIDE;
+    if (seq_missed != 0u && seq_ask == 0u) {                        // the side changed under a switch: brought again when it is back
+        u32 missed = seq_missed;
+        seq_missed = 0;
+        for (u32 k = 0; k < 2u; ++k) if (missed >> k & 1u) stale[k] = 1;
+    }
     if (MODE_WORD > 1u || seq_ask != 0u || want[side] != 0u) return;
-    u32 slot = SLOT(side), whose = per_slot() && kept.slot[side * 8u + slot].own != 0u ? slot + 1u : 0u;
+    u32 slot = SLOT(side), whose = slot + 1u;
+    Plays* q = &kept.slot[side * 8u + slot];
     if (whose != kept.live[side] || stale[side] != 0u) {
         leave_for(side, whose);
         char path[96];
-        if (live_path(path, side, whose)) apply(side, path);
+        applied = 0;
+        if (q->own != 0u && live_path(path, side, whose) && apply(side, path)) in_play(side);
+        else {                                                      // none: off, and nothing in it
+            seq_side = side; seq_type = ENDLESS; seq_on = 0;
+            kept.on[side] = 0;
+            seq_ask = 1;
+            KEY_THREAD_WAKE();
+        }
         return;
     }
-    if (whose == 0u) return;
-    if (wake_on[side] != 0u) {
+    live_slot[side] = whose;
+    if (wake_on[side] != 0u || muted[side] != 0u) {                 // the start; or left and back within a frame
         wake_on[side] = 0;
+        muted[side] = 0;
         if (kept.on[side] == 0u) return;
         seq_side = side; seq_type = SEQ_PICKED(side); seq_on = 1;
         seq_ask = 1;
@@ -1030,7 +1174,24 @@ static void follow_slot() {
         return;
     }
     u8 on = SEQ_ON(side) != 0u ? 1 : 0;
+    if (muted[side] != 0u || SLOT(side) != slot) return;            // left just now
     if (on != kept.on[side]) { kept.on[side] = on; kept_dirty = 1; }
+    if (q->own == 0u && (on != 0u || SEQ_PICKED(side) != (u32)ENDLESS)) {   // its owner gives it one
+        need_tape();
+        q->own = 1;
+        q->types = 0;
+        q->file = kept.since[side * 8u + slot];
+        kept_dirty = 1;
+    }
+    if (SEQ_PICKED(side) != picked_was[side]) { picked_was[side] = SEQ_PICKED(side); picked_since[side] = now_ms; }
+    u32 bit = picked_bit(side);
+    if (pend[side] != 0u) { bring_type(side, pend[side] & bit ? SEQ_PICKED(side) : lowest(pend[side])); return; }
+    if (q->own == 0u) return;
+    if (bit & ~kept.used[side]) { kept.used[side] = (u8)(kept.used[side] | bit); kept.full[side] = (u8)(kept.full[side] | bit); kept_dirty = 1; }
+    if ((kept.used[side] & ~bit) != 0u && now_ms - picked_since[side] > 500u) {   // not while the owner looks through the types
+        files_of(side * 8u + slot, kept.since[side * 8u + slot]);
+        keep_type(side, lowest(kept.used[side] & ~bit));
+    }
 }
 
 static void load_wanted(u32 side) {
@@ -1049,8 +1210,11 @@ static void load_wanted(u32 side) {
         kept.since[side * 8u + slot] = kept.tape;                   // the load is ours, not the tape's
     }
     if (SIDE == side && MODE_WORD <= 1u && SLOT(side) == slot) {
-        if (per_slot()) give_own(side, slot);
-        if (preset_seq(path, w - 1u)) apply(side, path);
+        bool moved = kept.live[side] != slot + 1u || stale[side] != 0u;
+        give_own(side, slot);
+        applied = 0;
+        if (preset_seq(path, w - 1u) && apply(side, path)) in_play(side);
+        else if (moved) stale[side] = 1;                            // a preset without one: what the slot has
     }
     asked[side] = 0;
     kept_dirty = 1;
@@ -1076,6 +1240,7 @@ static u32 save_seen, save_since;
 static void save(const Op1fFrame* now) {
     if (save_seen == save_ask) { save_since = now->ms; return; }
     u32 at_slot = save_place, side = at_slot >> 3, slot = at_slot & 7u;
+    if (SIDE == side && SLOT(side) == slot && now->ms - save_since < 2000u && (kept.live[side] != slot + 1u || stale[side] != 0u || seq_ask != 0u || pend[side] != 0u)) return;   // its sequencer is on its way
     char name[NAME], file[64], path[96];
     int at = new_place(side, name), folder = at < 0 ? -1 : add_folder(side, "snapshot", LIVE), got = -1;
     if (folder >= 0) {
@@ -1090,10 +1255,10 @@ static void save(const Op1fFrame* now) {
         put(p->disk, 0, NAME, name);
         p->side = (u8)side;
         p->folder = p->in = (u8)folder;
-        if (preset_seq(path, (u32)at)) capture(side, path);
+        if (preset_seq(path, (u32)at)) capture(side, path, SEQ_PICKED(side));
         p->state = LIVE;
         loaded[at_slot] = (u32)at + 1u;
-        if (per_slot() && SLOT(side) == slot) give_own(side, slot);
+        if (SLOT(side) == slot) give_own(side, slot);
         claims = claims | 1u << at_slot;
         kept_dirty = 1;
         op1f_log(3, LOG, __LINE__, "%s slot %i saved as '%s'", side ? "drum" : "synth", slot + 1u, file);
@@ -1115,11 +1280,19 @@ static void find_loaded(u32 i) {                                    // the prese
     loaded_kept[i] = loaded[i];
 }
 static void clear(void* what, u32 bytes) { u8* k = (u8*)what; for (u32 i = 0; i < bytes; ++i) k[i] = 0; }
+static void adopt(u32 k) {                                          // what the unit has now is the slot in play's, the types that are not in play too
+    if (kept.live[k] == 0u || kept.live[k] > 8u) { kept.live[k] = (u8)(SLOT(k) + 1u); kept.on[k] = 0; }
+    kept.slot[k * 8u + kept.live[k] - 1u].own = 1;
+    kept.full[k] = ALL_TYPES;
+    kept.used[k] = ALL_TYPES & ~(1u << TOMBOLA);
+    kept_dirty = 1;
+}
 static void read_kept() {
     if (op1f_read(CARD, PLACE_SEQS, "slots.bin", &kept, sizeof kept) != (int)sizeof kept || kept.mark != MARK) {
+        bool second = op1f_read(CARD, PLACE_SEQS, "slots.bin", &kept, KEPT_2) == (int)KEPT_2 && kept.mark == MARK_2;
         Kept1 old;
-        bool first = op1f_read(CARD, PLACE_SEQS, "slots.bin", &old, sizeof old) == (int)sizeof old && old.mark == MARK_1;
-        clear(&kept, sizeof kept);
+        bool first = !second && op1f_read(CARD, PLACE_SEQS, "slots.bin", &old, sizeof old) == (int)sizeof old && old.mark == MARK_1;
+        if (!second) clear(&kept, sizeof kept);
         kept.mark = MARK;
         for (u32 i = 0; first && i < 16u; ++i) {
             kept.slot[i].own = old.own[i >> 3] >> (i & 7u) & 1u;
@@ -1128,9 +1301,12 @@ static void read_kept() {
             put(kept.slot[i].name, 0, NAME, old.name[i]);
         }
         for (u32 k = 0; first && k < 2u; ++k) { kept.live[k] = old.live[k]; kept.on[k] = 1; }
+        for (u32 i = 0; i < 16u; ++i) kept.slot[i].types = 0;
+        for (u32 k = 0; k < 2u; ++k) adopt(k);
+        kept_dirty = 1;
     }
     for (u32 i = 0; i < 16u; ++i) find_loaded(i);
-    for (u32 k = 0; k < 2u; ++k) { if (kept.live[k] > 8u) kept.live[k] = 0; wake_on[k] = kept.live[k] != 0u; }
+    for (u32 k = 0; k < 2u; ++k) { if (kept.live[k] == 0u || kept.live[k] > 8u) adopt(k); wake_on[k] = 1; }   // 0: version 3 with its option on SHARED
 }
 static void write_names() {
     for (u32 i = 0; i < 16u; ++i) {
@@ -1235,7 +1411,7 @@ static void follow_sounds() {                                       // a sound o
         find_loaded(i);
         if (kept.live[i >> 3] == (i & 7u) + 1u) stale[i >> 3] = 1;
         kept_dirty = 1;
-        op1f_log(3, LOG, __LINE__, "%s slot %i: tape %i's, %s", i >> 3 ? "drum" : "synth", (i & 7u) + 1u, kept.tape, kept.slot[i].own ? "with its sequencer" : "the shared sequencer");
+        op1f_log(3, LOG, __LINE__, "%s slot %i: tape %i's, %s", i >> 3 ? "drum" : "synth", (i & 7u) + 1u, kept.tape, kept.slot[i].own ? "with its sequencer" : "no sequencer");
     }
 }
 static void scan() {                                                // the names on the disk, one folder a frame
@@ -1353,7 +1529,8 @@ extern "C" void slot_presets_frame(const Op1fFrame* now) {
     if (changes_seen != changes) { changes_seen = changes; follow(); }
     load_wanted(0);
     load_wanted(1);
+    now_ms = now->ms;
+    follow_slot();
     save(now);
-    if (save_seen == save_ask) follow_slot();
     write_kept();
 }
