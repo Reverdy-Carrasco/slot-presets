@@ -16,6 +16,8 @@ op1f_boot_table:
     .long 0x00080014, 0x8c0b7490, slot_presets_sounds, 0xd633e586, slot_presets_room_sounds_drum    /* The same for the drum. */
     .long 0x00080014, 0x8c0ce6dc, slot_presets_tick, 0x2feb443b, slot_presets_room_tick    /* Tells the count of T1 held, switches a sequencer the pack asks for, then goes on through the room. */
     .long 0x00080014, 0x8c0cdebc, slot_presets_save, 0x56c29509, slot_presets_room_save    /* Saves the slot as a slot preset; the save of a sound goes on through the room for T1. */
+    .long 0x00000014, 0x8fcaf6dc, slot_presets_builder, 0x45b53f50, 0    /* A jump to our stub, which adds sequencers.json to the tape's folder, then does the load and goes on. */
+    .long 0x00000014, 0x8fcbbb08, slot_presets_search, 0xe79f58b6, 0    /* A jump to our stub, which answers a file object for sequencers.json; every other name goes on in the firmware's search. */
 .size op1f_boot_table, .-op1f_boot_table
 .global op1f_boot_table_end
 .type op1f_boot_table_end, STT_OBJECT

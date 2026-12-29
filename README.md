@@ -42,6 +42,13 @@ With **tape recall**, which gives each tape its own sounds, each tape keeps its 
 
 If the next slot uses another type of sequencer, the sequence stops: play a note to start the new one.
 
+## Export and import a tape
+
+In the MTP mode, each tape's folder also shows `sequencers.json`: the sequencers of its 16 slots. Copy the whole folder, and they travel with the tape, to the same unit or to another one.
+
+- Set **IMPORT/EXPORT** of **tape recall** to **ON**, for the export and for the import: it carries the sounds, and the sequencers come back with them.
+- An imported tape is independent of the one it came from. So is a copy made on the unit.
+
 ## Install
 
 The pack was built and tested with the `base.pack` of open-field commit `f30430a`.
@@ -59,7 +66,7 @@ If the unit does not start, hold `Help` at boot to disable all packs, then delet
 - **tape recall**: works beside it; the sequencers follow the tape.
 - **seqslots** also gives each slot a sequencer. The two have not been tried together: use one or the other.
 
-Version 4 was tried on an OP-1 Field.
+Version 5 was tried on an OP-1 Field, export and import of a tape included.
 
 ## Checked in the emulator
 
@@ -68,6 +75,7 @@ Version 4 was tried on an OP-1 Field.
 - samples and drum kits are copied with the preset; an engine from another pack comes back;
 - everything is still there after a restart, and the sequencer is on again if it was on;
 - changing tape with tape recall, back and forth between two tapes (synth side);
+- a tape exported, imported beside the original or on another unit, copied, deleted; a `sequencers.json` cut short or unreadable;
 - damaged files, a full list, and loads while notes are held;
 - 25 other packs together.
 
@@ -77,9 +85,9 @@ Version 4 was tried on an OP-1 Field.
 - A folder's name uses `a-z`, `0-9`, `_` and `-`, 16 characters at most.
 - The screen can freeze for a moment when the sequencer changes with the slot: up to 87 ms measured, with FINGER.
 - PATTERN: its direction is not kept over a restart. The stock unit does the same.
-- Not tried yet: copying a tape while slot presets are loaded.
 - Coming from version 1 or 2, the sequencer the slots shared goes to the slot in play at the first start; the others that used it are empty.
-- An exported tape does not carry its sequencers yet: they stay on the unit, in `user/pf/slot-seq/`.
+- An exported tape does not carry your slot presets themselves, only the names of those its slots play.
+- A tape exported with version 4 or older has no `sequencers.json`: export it again.
 
 Presets are files in `user/pf/slot-synth/` and `user/pf/slot-drum/`. They stay there if you remove the pack.
 

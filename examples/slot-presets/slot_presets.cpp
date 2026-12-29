@@ -21,6 +21,10 @@
 // by tape, under an id that lies with the tape, and a slot takes the new tape's only when a sound is loaded onto it that
 // nobody here asked for: the tape's own sound coming back. With no such pack nothing changes at a new tape.
 //
+// The computer. In the MTP mode a tape's folder also shows sequencers.json: what its slots play, all in one file, written as
+// the folder is shown. One the computer brings waits under the tape's place, and is taken apart, under an id of its own,
+// when that tape is loaded. A copy of a tape goes the same way.
+//
 // Threads. The browser's functions, the saves' popup (the unit's) and the switch of a sequencer run on the key thread; the
 // files and the sequencers' data are the frame function's, on the display thread. Single words go between them.
 #include "build_r6e_card.h"
@@ -125,6 +129,7 @@ static volatile u32 scanned, changes;
 static volatile u32 want[2], want_slot[2];                          // a preset to load, from 1, by side
 static volatile u32 save_ask, save_place;                           // a slot to save, counted by the key thread
 static volatile u32 claims;                                         // the slots the owner gave a sound himself, by our lists
+static volatile u32 flush_ask;                                      // the COM key: the computer may be next, what plays goes into its file
 static volatile u32 tape_write;                                     // the tape's file to be written: it holds a new id
 static volatile u32 seq_missed;                                     // a switch that found the other side in play, one bit a side
 static volatile u32 seq_ask, seq_side, seq_type, seq_on;            // a sequencer for the key thread to switch to
@@ -695,6 +700,7 @@ extern "C" int slot_presets_input(const Op1fInput* e) {
         u32 side = SIDE, slot = e->key >= 45u && e->key <= 47u ? e->key - 45u : e->key >= 16u && e->key <= 20u ? e->key - 13u : 8u;
         if (leaves(side, slot)) { hushed[side] = 1; SEQ_PLAYS(side) = 0; return 0; }
     }
+    if (e->what == (u32)OP1F_DOWN && e->key == 44u) { flush_ask = 1; return 0; }
     if (e->key != 6u || e->what == (u32)OP1F_TURN) return 0;
     if (e->what == (u32)OP1F_DOWN && e->mode <= 1u) { t1_held = 1; return OP1F_SEEN; }
     t1_held = 0;
@@ -1345,48 +1351,320 @@ static void write_tape(u32 tape, bool as_read) {                    // a slot wh
     tape_file(file, tape);
     op1f_write(CARD, PLACE_SEQS, file, &out, sizeof out);
 }
+// ---- A tape's sequencers in one file: sequencers.json ----------------------------------------------------------------
+//
+// {"slot presets":5,"synth-1":{..},"synth-1-finger":{..},"synth-1-preset":"folder/name",...}: each object is one of our own
+// files as it stands, so nothing is parsed on the way out, and on the way in only cut where the brackets say.
+#define OPEN_FILE(path, mode) FN(int (*)(const char*, const char*), 0x8fcba988u)((path), (mode))
+#define READ_FILE(to, bytes, h) FN(int (*)(void*, int, int, int), 0x8fcba954u)((to), 1, (int)(bytes), (h))
+#define WRITE_FILE(from, bytes, h) FN(int (*)(const void*, int, int, int), 0x8fcba8c0u)((from), 1, (int)(bytes), (h))
+#define CLOSE_FILE(h) FN(void (*)(int), 0x8fcba8acu)(h)
+#define REMOVE_FILE(path) FN(int (*)(const char*), 0x8fcbefb4u)(path)
+enum { PLACES = 8, PIECE = 4096, PIECE_MOST = 256 * 1024 };
+static const char ROOT[] = "user/pf/slot-seq/", SHOWN[] = "sequencers.json";
+static u32 ids[PLACES], ids_there, ids_at = PLACES, ids_known;      // the id of the tape at each place; the place to ask next
+static char piece[PIECE];
+
+static void slot_key(char* out, u32 i, const char* tail) {          // synth-1, synth-1-finger
+    PRINT(out, 40, "%s-%i", i >> 3 ? "drum" : "synth", (i & 7u) + 1u);
+    if (tail != 0) { u32 at = put(out, length(out), 40, "-"); put(out, at, 40, tail); }
+}
+static void slot_file(char* out, u32 tape, const char* key) {       // our own file of that key
+    if (tape != 0u) PRINT(out, 96, "%st%i-%s.json", ROOT, tape, key);
+    else PRINT(out, 96, "%s%s.json", ROOT, key);
+}
+static bool text_out(int h, const char* text) { int n = (int)length(text); return WRITE_FILE(text, n, h) == n; }
+static bool file_out(int h, const char* key, const char* path) {    // ,"key":{the file}; a file not there is left out
+    int size = FILE_SIZE(path);
+    if (size < 2 || size > (int)PIECE_MOST) return true;
+    int from = OPEN_FILE(path, "rb");
+    if (from < 0) return true;
+    bool good = text_out(h, ",\n\"") && text_out(h, key) && text_out(h, "\":");
+    for (int left = size; good && left > 0;) {
+        int n = left < (int)PIECE ? left : (int)PIECE;
+        good = READ_FILE(piece, n, from) == n && WRITE_FILE(piece, n, h) == n;
+        left -= n;
+    }
+    CLOSE_FILE(from);
+    return good;
+}
+static bool pack_up(const ByTape* t, const char* path) {
+    MAKE_FOLDERS(path);
+    int h = OPEN_FILE(path, "w+b");
+    if (h < 0) return false;
+    char key[40], file[96], name[64];
+    bool good = text_out(h, "{\"slot presets\":5");
+    for (u32 i = 0; good && i < 16u; ++i) {
+        const Plays* q = &t->slot[i];
+        if (q->own != 0u) {
+            slot_key(key, i, 0);
+            slot_file(file, q->file, key);
+            good = file_out(h, key, file);
+            for (u32 k = 0; good && k < (u32)HOLD; ++k) if (q->types >> k & 1u) {
+                slot_key(key, i, OWN[k]);
+                slot_file(file, q->file, key);
+                good = file_out(h, key, file);
+            }
+        }
+        if (good && q->name[0] != 0) {
+            slot_key(key, i, "preset");
+            put(name, put(name, put(name, 0, 64, q->folder), 64, "/"), 64, q->name);
+            for (char* c = name; *c; ++c) if (*c == '"' || *c == '\\' || (u8)*c < 0x20u) *c = '_';
+            good = text_out(h, ",\n\"") && text_out(h, key) && text_out(h, "\":\"") && text_out(h, name) && text_out(h, "\"");
+        }
+    }
+    good = good && text_out(h, "}\n");
+    CLOSE_FILE(h);
+    if (!good) REMOVE_FILE(path);
+    return good;
+}
+static void tape_now(ByTape* out) {                                 // the loaded tape's: a slot whose sound never came, as it was read
+    out->mark = MARK_TAPE;
+    for (u32 i = 0; i < 16u; ++i) copy(&out->slot[i], kept.since[i] != kept.tape ? &here.slot[i] : &kept.slot[i], sizeof(Plays));
+}
+
+// The way in, a piece a frame.
+static struct { int h, out; u32 tape, left, depth, state, text, back, at, size; char key[40], value[64], path[96]; const char* from; u32 type, slot; bool good; ByTape got; } in;
+enum { IN_NONE, IN_OPEN, IN_KEY, IN_COLON, IN_VALUE, IN_OBJECT, IN_WORD, IN_REST, IN_DONE };
+static char in_out[PIECE];
+static u32 in_out_at;
+static void in_flush() { if (in_out_at != 0u && in.out >= 0 && WRITE_FILE(in_out, in_out_at, in.out) != (int)in_out_at) in.good = false; in_out_at = 0; }
+static void in_put(char c) { if (in_out_at == (u32)PIECE) in_flush(); in_out[in_out_at++] = c; ++in.size; }
+static bool in_known() {                                            // the key is one of ours: in.slot, in.type (NATIVE: the one in play, NATIVE + 1: the preset's name)
+    char key[40];
+    for (u32 i = 0; i < 16u; ++i) for (u32 k = 0; k < (u32)NATIVE + 2u; ++k) if (k != (u32)HOLD) {
+        slot_key(key, i, k < (u32)HOLD ? OWN[k] : k == (u32)NATIVE ? 0 : "preset");
+        if (same(key, in.key)) { in.slot = i; in.type = k; return true; }
+    }
+    return false;
+}
+static void in_piece_end() {
+    in_flush();
+    if (in.out < 0) return;
+    CLOSE_FILE(in.out);
+    in.out = -1;
+    if (!in.good || in.size > (u32)PIECE_MOST) { REMOVE_FILE(in.path); in.good = true; return; }
+    Plays* q = &in.got.slot[in.slot];
+    q->file = (u16)in.tape;
+    if (in.type == (u32)NATIVE) q->own = 1; else q->types = (u8)(q->types | 1u << in.type);
+}
+static void in_name() {                                             // "folder/name"
+    Plays* q = &in.got.slot[in.slot];
+    u32 cut = 0;
+    while (in.value[cut] != 0 && in.value[cut] != '/') ++cut;
+    if (in.value[cut] == 0 || cut >= (u32)FNAME) return;
+    in.value[cut] = 0;
+    put(q->folder, 0, FNAME, in.value);
+    put(q->name, 0, NAME, in.value + cut + 1u);
+}
+static void in_char(char c) {
+    if (in.text != 0u) {                                            // inside a text
+        if (in.state == (u32)IN_OBJECT) in_put(c);
+        if (in.back != 0u) { in.back = 0; return; }
+        if (c == '\\') { in.back = 1; return; }
+        if (c != '"') {
+            if (in.state == (u32)IN_KEY && in.at + 1u < sizeof in.key) in.key[in.at++] = c;
+            if (in.state == (u32)IN_VALUE && in.at + 1u < sizeof in.value) in.value[in.at++] = c;
+            return;
+        }
+        in.text = 0;
+        if (in.state == (u32)IN_KEY) { in.key[in.at] = 0; in.state = IN_COLON; }
+        else if (in.state == (u32)IN_VALUE) { in.value[in.at] = 0; if (in_known() && in.type == (u32)NATIVE + 1u) in_name(); in.state = IN_REST; }
+        return;
+    }
+    if (in.state == (u32)IN_OBJECT) {
+        in_put(c);
+        if (c == '"') in.text = 1;
+        else if (c == '{' || c == '[') ++in.depth;
+        else if ((c == '}' || c == ']') && --in.depth == 0u) { in_piece_end(); in.state = IN_REST; }
+        return;
+    }
+    if (c == ' ' || c == '\n' || c == '\r' || c == '\t') return;
+    switch (in.state) {
+    case IN_OPEN: in.state = c == '{' ? (u32)IN_KEY : (u32)IN_DONE; break;
+    case IN_KEY: if (c == '"') { in.text = 1; in.at = 0; } else in.state = IN_DONE; break;
+    case IN_COLON: in.state = c == ':' ? (u32)IN_VALUE : (u32)IN_DONE; break;
+    case IN_VALUE:
+        if (c == '"') { in.text = 1; in.at = 0; }
+        else if (c == '{' || c == '[') {
+            in.depth = 1; in.size = 0; in_out_at = 0; in.good = true; in.out = -1;
+            in.state = IN_OBJECT;
+            if (c == '{' && in_known() && in.type <= (u32)NATIVE) {
+                slot_file(in.path, in.tape, in.key);
+                in.out = OPEN_FILE(in.path, "w+b");
+            }
+            in_put(c);
+        } else in.state = IN_WORD;
+        break;
+    case IN_WORD: case IN_REST: if (c == ',') in.state = IN_KEY; else if (c == '}') in.state = IN_DONE; break;
+    }
+}
+static void in_begin(const char* path, u32 tape) {
+    clear(&in, sizeof in);
+    in.from = path;
+    in.tape = tape;
+    in.out = -1;
+    in.got.mark = MARK_TAPE;
+    int size = FILE_SIZE(path);
+    in.left = size > 0 ? (u32)size : 0u;
+    in.h = size > 0 ? OPEN_FILE(path, "rb") : -1;
+    in.state = in.h >= 0 ? (u32)IN_OPEN : (u32)IN_DONE;
+}
+static bool in_step() {                                             // true: all there
+    for (u32 round = 0; round < 4u && in.state != (u32)IN_DONE; ++round) {
+        u32 n = in.left < (u32)PIECE ? in.left : (u32)PIECE;
+        if (n == 0u || READ_FILE(piece, n, in.h) != (int)n) { in.state = IN_DONE; break; }
+        in.left -= n;
+        for (u32 i = 0; i < n && in.state != (u32)IN_DONE; ++i) in_char(piece[i]);
+    }
+    if (in.state != (u32)IN_DONE) return false;
+    if (in.out >= 0) { CLOSE_FILE(in.out); in.out = -1; REMOVE_FILE(in.path); }   // cut short: what was whole is kept
+    if (in.h >= 0) CLOSE_FILE(in.h);
+    in.h = -1;
+    return true;
+}
+
+// The MTP mode's thread, from slot_presets.s: while it is open our frame function does nothing.
+static void place_file(char* out, const char* kind, u32 place) { PRINT(out, 96, "%s%s%i.json", ROOT, kind, place); }
+static u32 adding;                                                  // the folder's builder asks; every other search is the computer's
+extern "C" void slot_presets_shown(void* folder, u32 number) OP1F_NAMED("slot_presets_shown");
+extern "C" void slot_presets_shown(void* folder, u32 number) {      // a tape's folder is filled; its number from 1
+    static ByTape t;
+    u32 place = number - 1u;
+    if (folder == 0 || !ids_known || place >= (u32)PLACES) return;
+    u32 id = ids[place];
+    char path[96];
+    place_file(path, "in", place);
+    bool waits = FILE_SIZE(path) > 0;                               // brought before, and the tape not loaded since: that one
+    if (id == 0u && !waits) return;
+    if (waits) {}
+    else if (id == kept.tape) tape_now(&t);
+    else {
+        PRINT(path, sizeof path, "%st%i.bin", ROOT, id);
+        int h = FILE_SIZE(path) == (int)sizeof t ? OPEN_FILE(path, "rb") : -1;
+        bool good = h >= 0 && READ_FILE(&t, sizeof t, h) == (int)sizeof t && t.mark == MARK_TAPE;
+        if (h >= 0) CLOSE_FILE(h);
+        if (!good) return;
+    }
+    place_file(path, "out", place);
+    if (!waits && !pack_up(&t, path)) return;
+    adding = waits ? 2u : 1u;
+    FN(void* (*)(void*, const char*), 0x8fcaed68u)(folder, SHOWN);  // which asks slot_presets_found for the file
+    adding = 0;
+}
+extern "C" void* slot_presets_found(void* behaviour, const char* name) OP1F_NAMED("slot_presets_found");
+extern "C" void* slot_presets_found(void* behaviour, const char* name) {
+    if (behaviour == 0 || name == 0 || !same(name, SHOWN)) return 0;
+    int place = FN(int (*)(void*), 0x8fcbaebcu)(behaviour);
+    if (place < 0 || place >= (int)PLACES) return 0;
+    char path[96];
+    place_file(path, adding == 1u ? "out" : "in", (u32)place);
+    if (adding == 0u) {                                             // brought by the computer: a place for it first
+        MAKE_FOLDERS(path);
+        int h = OPEN_FILE(path, "w+b");
+        if (h < 0) return 0;
+        CLOSE_FILE(h);
+    }
+    void* object = FN(void* (*)(u32), 0x8d4e63bcu)(0x40);
+    if (object != 0) FN(void (*)(void*, const char*), 0x8fcbabb8u)(object, path);
+    return object;
+}
+
+static u32 number_in_text(const char* text, int got) {
+    u32 id = 0;
+    for (int i = 0; i < got && i < 5 && text[i] >= '0' && text[i] <= '9'; ++i) id = id * 10u + (u32)(text[i] - '0');
+    return id > 60000u ? 0u : id;
+}
+static void ids_again() { ids_at = 0; ids_there = 0; }
+static void ids_step() {                                            // a place a frame: each reads a tape's file
+    if (ids_at >= (u32)PLACES) return;
+    char text[32], path[96];
+    Op1fTapePlace at;
+    at.places = at.there = at.loaded = 0;
+    int got = op1f_tape_place(CARD, ids_at, TAPE_KEY, &at, text, sizeof text);
+    if (got == OP1F_NOT_NOW) return;
+    ids[ids_at] = at.loaded ? kept.tape : at.there ? number_in_text(text, got) : 0u;
+    if (at.there) ids_there |= 1u << ids_at;
+    else { place_file(path, "in", ids_at); if (FILE_SIZE(path) >= 0) REMOVE_FILE(path); }   // its tape was taken off again
+    if (++ids_at == (u32)PLACES) ids_known = 1;
+}
+static int loaded_place() {                                         // -1 not now, PLACES none
+    for (u32 p = 0; p < (u32)PLACES; ++p) {
+        Op1fTapePlace at;
+        at.places = at.there = at.loaded = 0;
+        if (op1f_tape_place(CARD, p, 0, &at, 0, 0) == OP1F_NOT_NOW) return -1;
+        if (at.loaded) return (int)p;
+    }
+    return PLACES;
+}
+
 static u32 tape_known;                                              // the first tape was met
+static u32 bringing, bring_all;                                     // a file taken apart; the tape is the one that was loaded: for all its slots at once
+static u32 disk_was;
+static char bring_path[96];
+static void flush() {                                               // what plays now, into its files
+    for (u32 s = 0; s < 2u; ++s) if (kept.live[s] != 0u && stale[s] == 0u && seq_ask == 0u) keep_live(s);
+    write_names();
+}
+static void new_id() { kept.next = (u16)(kept.next + 1u); kept.tape = kept.next; tape_untold = 1; kept_dirty = 1; }
 static bool follow_tape() {                                         // false: not now, and nothing after it either
+    if (bringing != 0u) {
+        if (!in_step()) return false;
+        bringing = 0;
+        REMOVE_FILE(bring_path);
+        copy(&here, &in.got, sizeof here);
+        write_tape(kept.tape, true);
+        u32 many_own = 0;
+        for (u32 i = 0; i < 16u; ++i) {
+            many_own += here.slot[i].own;
+            if (bring_all == 0u) continue;
+            kept.since[i] = kept.tape;
+            copy(&kept.slot[i], &here.slot[i], sizeof(Plays));
+            find_loaded(i);
+        }
+        if (bring_all != 0u) stale[0] = stale[1] = 1;
+        kept_dirty = 1;
+        op1f_log(3, LOG, __LINE__, "tape %i: %i sequencer(s) taken from a file", kept.tape, many_own);
+    }
     u32 how = tape_told;
     if (how != 0u && &op1f_tape_aside != 0 && op1f_tape_aside() != 0) { tape_told = how = 0; }   // one beside the tape: its sounds do not come
     if (how != 0u) {
         char text[32];
-        int got = op1f_value_get(CARD, OP1F_KEEP_TAPE, 0, TAPE_KEY, text, sizeof text);
-        if (got == OP1F_NOT_NOW) return false;
-        u32 id = 0;
-        for (int i = 0; got > 0 && i < 5 && text[i] >= '0' && text[i] <= '9'; ++i) id = id * 10u + (u32)(text[i] - '0');
-        if (id > 60000u) id = 0;
+        int got = op1f_value_get(CARD, OP1F_KEEP_TAPE, 0, TAPE_KEY, text, sizeof text), place = loaded_place();
+        if (got == OP1F_NOT_NOW || place < 0) return false;
+        u32 id = number_in_text(text, got);
         tape_told = 0;
         if (id > kept.next) { kept.next = (u16)id; kept_dirty = 1; }
-        bool made = how == (u32)OP1F_KEPT_MADE && id != 0u;         // a copy, with the id of the tape it was made from
-        if (tape_known == 0u && id == 0u) {                         // the start: the last tape, its id not written, or from version 1
+        bool fresh = how == (u32)OP1F_KEPT_MADE && id == 0u;        // a new tape
+        bool twin = how == (u32)OP1F_KEPT_MADE && id != 0u;         // a copy, with the id of the tape it was made from
+        for (u32 p = 0; id != 0u && p < (u32)PLACES; ++p) if ((int)p != place && ids[p] == id) twin = true;   // or brought beside its original
+        place_file(bring_path, "in", (u32)place);
+        bool brought = FILE_SIZE(bring_path) > 0;
+        if (fresh && brought) { REMOVE_FILE(bring_path); brought = false; }
+        u32 was = kept.tape;
+        if (tape_known == 0u && id == 0u && !brought) {             // the start: the last tape, its id not written, or from version 1
             if (kept.tape == 0u && any_own()) need_tape();
             tape_untold = kept.tape != 0u;
             read_tape(kept.tape);
-        } else if (id != kept.tape || made) {
-            if (kept.tape != 0u) {              // the tape left keeps what its slots play
-                for (u32 s = 0; s < 2u; ++s) if (kept.live[s] != 0u && stale[s] == 0u && seq_ask == 0u) keep_live(s);
-                write_names();
-                write_tape(kept.tape, false);
-            }
+        } else if (id != kept.tape || twin || brought) {
+            if (kept.tape != 0u) { flush(); write_tape(kept.tape, false); }   // the tape left keeps what its slots play
             read_tape(id);
             tape_untold = 0;
             kept.tape = (u16)id;
-            if (made) {
-                kept.next = (u16)(kept.next + 1u);
-                kept.tape = kept.next;
-                tape_untold = 1;
-                if (here.mark == MARK_TAPE) write_tape(kept.tape, true);
-            } else if (id == 0u && any_own()) {
-                kept.next = (u16)(kept.next + 1u);
-                kept.tape = kept.next;
-                tape_untold = 1;
-            }
-            if (how == (u32)OP1F_KEPT_MADE && !made) for (u32 i = 0; i < 16u; ++i) kept.since[i] = kept.tape;   // a new tape: it begins with what plays
+            if (brought || (twin && here.mark == MARK_TAPE)) {
+                if (!brought) { PRINT(bring_path, sizeof bring_path, "%scopy.json", ROOT); pack_up(&here, bring_path); }
+                new_id();
+                in_begin(bring_path, kept.tape);
+                bringing = 1;
+                bring_all = id == was || tape_known == 0u;
+            } else if (twin || (id == 0u && any_own())) new_id();
+            if (fresh) for (u32 i = 0; i < 16u; ++i) kept.since[i] = kept.tape;   // it begins with what plays
             kept_dirty = 1;
-            op1f_log(3, LOG, __LINE__, "tape %i: %s", kept.tape, here.mark == MARK_TAPE ? "it keeps its slots" : "nothing kept with it");
+            op1f_log(3, LOG, __LINE__, "tape %i%s: %s", kept.tape, brought ? " from the computer" : twin ? ", a copy" : "", here.mark == MARK_TAPE ? "it keeps its slots" : "nothing kept with it");
         } else if (tape_known == 0u) read_tape(id);
         tape_known = 1;
+        ids_again();
+        if (bringing != 0u) return false;
     }
     if (tape_untold != 0u) {
         char text[12];
@@ -1394,9 +1672,19 @@ static bool follow_tape() {                                         // false: no
         int answer = op1f_value_set(CARD, OP1F_KEEP_TAPE, 0, TAPE_KEY, text);
         if (answer == OP1F_NOT_NOW) return true;
         tape_untold = 0;
+        ids_again();
         if (answer < 0) op1f_log(2, LOG, __LINE__, "the tape did not take its id (%i)", answer);
         else { tape_write = 1; KEY_THREAD_WAKE(); }
     }
+    return true;
+}
+static bool computer_left() {                                       // the MTP mode ended: a file for the tape that is loaded all along; false: not now
+    int place = loaded_place();
+    if (place < 0) return false;
+    char path[96];
+    place_file(path, "in", (u32)place);
+    if (place < (int)PLACES && FILE_SIZE(path) > 0 && tape_told == 0u) tape_told = OP1F_KEPT_LOADED;
+    ids_again();
     return true;
 }
 static void follow_sounds() {                                       // a sound on a slot: the owner's own pick, or the tape's
@@ -1522,9 +1810,11 @@ static void follow() {
 extern "C" void slot_presets_frame(const Op1fFrame* now) OP1F_NAMED("slot_presets_frame");
 extern "C" void slot_presets_frame(const Op1fFrame* now) {
     if (pool == 0) pool = (Pool*)op1f_memory(CARD, 0);
-    if (now->disk != 0u) return;
+    if (now->disk != 0u) { disk_was = 1; return; }
     if (!scanned) { scan(); return; }
+    if (disk_was != 0u) { if (!computer_left()) return; disk_was = 0; }
     if (!follow_tape()) return;
+    ids_step();
     follow_sounds();
     if (changes_seen != changes) { changes_seen = changes; follow(); }
     load_wanted(0);
@@ -1532,5 +1822,6 @@ extern "C" void slot_presets_frame(const Op1fFrame* now) {
     now_ms = now->ms;
     follow_slot();
     save(now);
+    if (flush_ask != 0u && seq_ask == 0u) { flush_ask = 0; flush(); kept_dirty = 1; }
     write_kept();
 }

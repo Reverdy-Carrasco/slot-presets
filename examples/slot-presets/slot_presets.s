@@ -275,3 +275,43 @@ slot_presets_room_tick:
 slot_presets_room_save:
     .space 16
 .size slot_presets_room_save, .-slot_presets_room_save
+
+/* The MTP mode, two places, each an 8-byte jump that lands here with the registers as the firmware left them.
+ *   0x8fcaf6dc   the builder of a tape's folder, before its first file: the load of an address into R2. R7 is the folder's
+ *                node, R4 the tape's number from 1; R4 to R7 are kept by the C function. R0 is loaded anew behind it.
+ *   0x8fcbbb08   the search of a tape folder's file by its name, before the second comparison: the load of an address into
+ *                R1. R6 is the folder's behaviour, R7 the name, R5 used later: all three kept by the C function. The frame
+ *                holds 12 bytes for calls. With an object the stub leaves the search as the firmware's own ways out do. */
+.section .text
+.align 2
+.global slot_presets_builder
+.type slot_presets_builder, STT_FUNC
+slot_presets_builder:
+    R0 = R7;
+    R1 = R4;
+    CALL slot_presets_shown;
+    R2.H = 0x8490;
+    R2.L = 0xfca8;
+    P2.H = 0x8fca;
+    P2.L = 0xf6e4;
+    JUMP (P2);
+.size slot_presets_builder, .-slot_presets_builder
+.global slot_presets_search
+.type slot_presets_search, STT_FUNC
+slot_presets_search:
+    R0 = R6;
+    R1 = R7;
+    CALL slot_presets_found;
+    CC = R0 == 0;
+    IF CC JUMP .Lsearch_on;
+    SP += 0xc;
+    (R7:5) = [SP++];
+    UNLINK;
+    RTS;
+.Lsearch_on:
+    R1.H = 0x8491;
+    R1.L = 0xa2f4;
+    P2.H = 0x8fcb;
+    P2.L = 0xbb10;
+    JUMP (P2);
+.size slot_presets_search, .-slot_presets_search

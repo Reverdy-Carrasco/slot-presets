@@ -64,6 +64,12 @@ With the pack tape recall, each tape keeps its slots' sequencers.
 
 > If the next slot uses another type of sequencer, the sequence stops. Play a note to start the new one.
 
+## Export a tape
+
+In the MTP mode, a tape's folder holds `sequencers.json`, with the sequencers of its slots. Copy the whole folder to keep them with the tape.
+
+> Set IMPORT/EXPORT of the pack tape recall to ON, for the export and for the import.
+
 ## Good to know
 
 - You can keep 400 slot presets, in 64 folders.
