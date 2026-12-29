@@ -18,6 +18,10 @@
 // sequencer aside, coming back brings it again, with what was changed. The other slots share one, as the unit has it. The
 // option SEQ (SLOT, SHARED) turns this off.
 //
+// Tapes. The unit's sounds stay when the tape changes; "tape recall" gives each tape its own. So what a slot plays is kept
+// by tape, under an id that lies with the tape, and a slot takes the new tape's only when a sound is loaded onto it that
+// nobody here asked for: the tape's own sound coming back. With no such pack nothing changes at a new tape.
+//
 // Threads. The browser's functions, the saves' popup (the unit's) and the switch of a sequencer run on the key thread; the
 // files and the sequencers' data are the frame function's, on the display thread. Single words go between them.
 #include "build_r6e_card.h"
@@ -121,6 +125,8 @@ static volatile u32 loaded[16];                                     // the prese
 static volatile u32 scanned, changes;
 static volatile u32 want[2], want_slot[2];                          // a preset to load, from 1, by side
 static volatile u32 save_ask, save_place;                           // a slot to save, counted by the key thread
+static volatile u32 claims;                                         // the slots the owner gave a sound himself, by our lists
+static volatile u32 tape_write;                                     // the tape's file to be written: it holds a new id
 static volatile u32 seq_ask, seq_side, seq_type, seq_on;            // a sequencer for the key thread to switch to
 
 // The names slot_presets.s and the table of changes call these by.
@@ -384,6 +390,7 @@ static void sketch_rests() {                                        // as the un
     if (FN(U0, 0x8fc97818u)() == (u32)SKETCH) { FN(V0, 0x8fc96028u)(); FN(V0, 0x8fc95ee8u)(); }
 }
 static void unit_pick(u32 which, u32 id) {                          // the unit's own pick, from its list of sounds (2) or engines (3)
+    claims = claims | 1u << (list_side * 8u + list_slot);
     LIST_FOR(list_side) = which;
     FN(VPU, W(W(slot_presets_real) + 0x28))((void*)slot_presets_real, id);
     LIST_FOR(list_side) = 2;
@@ -681,6 +688,7 @@ extern "C" u32 slot_presets_tick() {
     bool on = t1_held != 0u && MODE() <= 1u && !SHIFT();
     if (on && t1_told == 0u) { u32 slot = SLOT(SIDE); B(HELD + slot) = 1; t1_told = slot + 1u; }
     if (!on && t1_told != 0u) { B(HELD + t1_told - 1u) = 0; t1_told = 0; }
+    if (tape_write != 0u) { tape_write = 0; NOTIFY((void*)FN(U0, 0x8c0c1dd0u)()); }
     if (seq_ask != 0u) {
         if (SIDE == seq_side) {
             u32 side = seq_side, type = seq_type;
@@ -923,11 +931,26 @@ static bool apply(u32 side, const char* path) {                     // false: no
 
 // ---- The files, on the display thread -------------------------------------------------------------------------------
 
-// What each slot plays, and which slots have a sequencer of their own: kept in one small file.
-struct Kept { u32 mark; u8 own[2], live[2]; char folder[16][FNAME + 3], name[16][NAME]; };
-enum : u32 { MARK = 0x31505453u };
-static Kept kept;                                                   // live: whose sequencer the unit plays: 0 the shared one, 1 to 8 a slot's
+// What each slot plays: the slot preset, and whether the slot has a sequencer of its own, in which file. `file` is the tape
+// whose file it is, 0 one of version 1. All sixteen are kept in slots.bin, and by tape in t<id>.bin.
+struct Plays { u16 file; u8 own, pad; char folder[20], name[NAME]; };
+struct Kept {
+    u32 mark;
+    u16 tape, next;                                                 // the tape's id, 0 none; the last id given
+    u8 live[2], on[2];                                              // whose sequencer the unit plays: 0 the shared one, 1 to 8 a slot's; is it on
+    u16 since[16];                                                  // the tape a slot's sound came with
+    Plays slot[16];
+};
+struct Kept1 { u32 mark; u8 own[2], live[2]; char folder[16][20], name[16][NAME]; };   // version 1
+struct ByTape { u32 mark; Plays slot[16]; };
+enum : u32 { MARK_1 = 0x31505453u, MARK = 0x32505453u, MARK_TAPE = 0x54505453u };
+static_assert(sizeof(Plays) == 48 && sizeof(Kept1) == 712, "the files as written");
+static const char TAPE_KEY[] = "slot_presets_tape";
+static Kept kept;
+static ByTape here;                                                 // the loaded tape's own file, as read when it was loaded
 static u32 loaded_kept[16], kept_dirty;
+static u32 stale[2];                                                // the slot that plays was given the tape's: what plays is nobody's any more
+static u32 wake_on[2];                                              // at the start the unit has the sequencer off: on again where a slot's was
 
 static bool path_in(char* out, u32 folder, const char* file) { return op1f_path(CARD, folder, file, out, 96) >= 0; }
 static void preset_file(char* out, u32 p, bool now, const char* tail) {   // <folder>/<name><tail>, as on the disk or as it shall be
@@ -945,28 +968,69 @@ static bool preset_seq(char* path, u32 p) {
     return true;
 }
 static bool live_path(char* path, u32 side, u32 whose) {
-    char file[16];
-    PRINT(file, sizeof file, "%s-%i.json", side ? "drum" : "synth", whose);
+    char file[32];
+    u32 tape = whose != 0u ? kept.slot[side * 8u + whose - 1u].file : 0u;
+    if (tape != 0u) PRINT(file, sizeof file, "t%i-%s-%i.json", tape, side ? "drum" : "synth", whose);
+    else PRINT(file, sizeof file, "%s-%i.json", side ? "drum" : "synth", whose);
     return path_in(path, PLACE_SEQS, file);
 }
 
 // The sequencer that plays put aside, and another's brought: whose sequencer a slot plays, once a frame.
 static bool per_slot() { return op1f_option(CARD, 0) == 0; }
-static void leave_for(u32 side, u32 whose) {                        // the one that plays now kept; `whose` plays from here on
-    char path[96];
-    if (kept.live[side] == whose) return;
-    if (live_path(path, side, kept.live[side])) capture(side, path);
-    kept.live[side] = (u8)whose;
+static bool any_own() { for (u32 i = 0; i < 16u; ++i) if (kept.slot[i].own != 0u) return true; return false; }
+static u32 tape_untold;                                             // the id is not with the tape yet
+static void need_tape() {                                           // a slot has something to keep: the tape gets an id
+    if (kept.tape != 0u) return;
+    kept.next = (u16)(kept.next + 1u);
+    kept.tape = kept.next;
+    tape_untold = 1;
+    for (u32 i = 0; i < 16u; ++i) kept.since[i] = kept.tape;
     kept_dirty = 1;
+}
+static void keep_live(u32 side) {                                   // the one that plays now, into its file
+    u32 whose = kept.live[side];
+    char path[96];
+    if (whose != 0u) {                                              // the tape its sound came with, which is not always the one loaded
+        need_tape();
+        u32 i = side * 8u + whose - 1u;
+        kept.slot[i].file = kept.since[i];
+        kept_dirty = 1;
+    }
+    if (live_path(path, side, whose)) capture(side, path);
+}
+static void leave_for(u32 side, u32 whose) {                        // the one that plays now kept; `whose` plays from here on
+    if (stale[side] != 0u) stale[side] = 0; else if (kept.live[side] == whose) return; else keep_live(side);
+    kept.live[side] = (u8)whose;
+    wake_on[side] = 0;
+    kept_dirty = 1;
+}
+static void give_own(u32 side, u32 slot) {                          // a slot preset loaded or saved: the slot has a sequencer of its own
+    need_tape();
+    leave_for(side, slot + 1u);
+    kept.slot[side * 8u + slot].own = 1;
+    kept.slot[side * 8u + slot].file = kept.since[side * 8u + slot] = kept.tape;
 }
 static void follow_slot() {
     u32 side = SIDE;
     if (MODE_WORD > 1u || seq_ask != 0u || want[side] != 0u) return;
-    u32 slot = SLOT(side), whose = per_slot() && (kept.own[side] >> slot & 1u) ? slot + 1u : 0u;
-    if (whose == kept.live[side]) return;
-    leave_for(side, whose);
-    char path[96];
-    if (live_path(path, side, whose)) apply(side, path);
+    u32 slot = SLOT(side), whose = per_slot() && kept.slot[side * 8u + slot].own != 0u ? slot + 1u : 0u;
+    if (whose != kept.live[side] || stale[side] != 0u) {
+        leave_for(side, whose);
+        char path[96];
+        if (live_path(path, side, whose)) apply(side, path);
+        return;
+    }
+    if (whose == 0u) return;
+    if (wake_on[side] != 0u) {
+        wake_on[side] = 0;
+        if (kept.on[side] == 0u) return;
+        seq_side = side; seq_type = SEQ_PICKED(side); seq_on = 1;
+        seq_ask = 1;
+        KEY_THREAD_WAKE();
+        return;
+    }
+    u8 on = SEQ_ON(side) != 0u ? 1 : 0;
+    if (on != kept.on[side]) { kept.on[side] = on; kept_dirty = 1; }
 }
 
 static void load_wanted(u32 side) {
@@ -982,9 +1046,10 @@ static void load_wanted(u32 side) {
         if (got == 0) return;                                       // not now: at the next frame
         if (got < 0) { op1f_log(2, LOG, __LINE__, "'%s' not loaded (%i)", file, got); want[side] = 0; return; }
         asked[side] = w;
+        kept.since[side * 8u + slot] = kept.tape;                   // the load is ours, not the tape's
     }
     if (SIDE == side && MODE_WORD <= 1u && SLOT(side) == slot) {
-        if (per_slot()) { leave_for(side, slot + 1u); kept.own[side] = (u8)(kept.own[side] | 1u << slot); }
+        if (per_slot()) give_own(side, slot);
         if (preset_seq(path, w - 1u)) apply(side, path);
     }
     asked[side] = 0;
@@ -1028,7 +1093,8 @@ static void save(const Op1fFrame* now) {
         if (preset_seq(path, (u32)at)) capture(side, path);
         p->state = LIVE;
         loaded[at_slot] = (u32)at + 1u;
-        if (per_slot() && SLOT(side) == slot) { leave_for(side, slot + 1u); kept.own[side] = (u8)(kept.own[side] | 1u << slot); }
+        if (per_slot() && SLOT(side) == slot) give_own(side, slot);
+        claims = claims | 1u << at_slot;
         kept_dirty = 1;
         op1f_log(3, LOG, __LINE__, "%s slot %i saved as '%s'", side ? "drum" : "synth", slot + 1u, file);
         SAVED();
@@ -1040,29 +1106,137 @@ static void save(const Op1fFrame* now) {
 
 static u32 scan_step, scan_side, scan_folder;
 enum { LISTED = 53248 };                                            // the names of a folder, three files a preset: read into the sequencers' memory
+static void find_loaded(u32 i) {                                    // the preset a slot's names stand for, if it is still there
+    Plays* q = &kept.slot[i];
+    q->folder[FNAME - 1] = 0; q->name[NAME - 1] = 0;
+    loaded[i] = 0;
+    int f = q->name[0] ? find_folder(i >> 3, q->folder) : -1;
+    for (u32 p = 0; f >= 0 && p < (u32)PRESETS; ++p) if (presets[p].state == LIVE && presets[p].folder == (u32)f && same(presets[p].name, q->name)) loaded[i] = p + 1u;
+    loaded_kept[i] = loaded[i];
+}
+static void clear(void* what, u32 bytes) { u8* k = (u8*)what; for (u32 i = 0; i < bytes; ++i) k[i] = 0; }
 static void read_kept() {
     if (op1f_read(CARD, PLACE_SEQS, "slots.bin", &kept, sizeof kept) != (int)sizeof kept || kept.mark != MARK) {
-        u8* k = (u8*)&kept;
-        for (u32 i = 0; i < sizeof kept; ++i) k[i] = 0;
+        Kept1 old;
+        bool first = op1f_read(CARD, PLACE_SEQS, "slots.bin", &old, sizeof old) == (int)sizeof old && old.mark == MARK_1;
+        clear(&kept, sizeof kept);
         kept.mark = MARK;
+        for (u32 i = 0; first && i < 16u; ++i) {
+            kept.slot[i].own = old.own[i >> 3] >> (i & 7u) & 1u;
+            old.folder[i][FNAME - 1] = 0; old.name[i][NAME - 1] = 0;
+            put(kept.slot[i].folder, 0, FNAME, old.folder[i]);
+            put(kept.slot[i].name, 0, NAME, old.name[i]);
+        }
+        for (u32 k = 0; first && k < 2u; ++k) { kept.live[k] = old.live[k]; kept.on[k] = 1; }
     }
+    for (u32 i = 0; i < 16u; ++i) find_loaded(i);
+    for (u32 k = 0; k < 2u; ++k) { if (kept.live[k] > 8u) kept.live[k] = 0; wake_on[k] = kept.live[k] != 0u; }
+}
+static void write_names() {
     for (u32 i = 0; i < 16u; ++i) {
-        kept.folder[i][FNAME - 1] = 0; kept.name[i][NAME - 1] = 0;
-        int f = kept.name[i][0] ? find_folder(i >> 3, kept.folder[i]) : -1;
-        for (u32 p = 0; f >= 0 && p < (u32)PRESETS; ++p) if (presets[p].state == LIVE && presets[p].folder == (u32)f && same(presets[p].name, kept.name[i])) loaded[i] = p + 1u;
-        loaded_kept[i] = loaded[i];
+        u32 p = loaded[i];
+        put(kept.slot[i].folder, 0, FNAME, p != 0u ? folders[presets[p - 1u].folder].name : "");
+        put(kept.slot[i].name, 0, NAME, p != 0u ? presets[p - 1u].name : "");
     }
-    for (u32 s = 0; s < 2u; ++s) if (kept.live[s] > 8u) kept.live[s] = 0;
 }
 static void write_kept() {
     for (u32 i = 0; i < 16u; ++i) if (loaded[i] != loaded_kept[i]) { loaded_kept[i] = loaded[i]; kept_dirty = 1; }
     if (kept_dirty == 0u) return;
-    for (u32 i = 0; i < 16u; ++i) {
-        u32 p = loaded[i];
-        put(kept.folder[i], 0, FNAME, p != 0u ? folders[presets[p - 1u].folder].name : "");
-        put(kept.name[i], 0, NAME, p != 0u ? presets[p - 1u].name : "");
-    }
+    write_names();
     if (op1f_write(CARD, PLACE_SEQS, "slots.bin", &kept, sizeof kept) > 0) kept_dirty = 0;
+}
+
+// A tape loaded, and the sounds it brings.
+extern "C" int op1f_tape_aside(void) OP1F_NAMED("op1f_tape_aside") __attribute__((weak));
+static volatile u32 tape_told, slots_told;                          // noted by `changed`, done by the frame
+extern "C" void slot_presets_changed(unsigned where, unsigned which, unsigned how) OP1F_NAMED("slot_presets_changed");
+extern "C" void slot_presets_changed(unsigned where, unsigned which, unsigned how) {
+    if (where == (unsigned)OP1F_KEEP_TAPE) { if (how == (unsigned)OP1F_KEPT_LOADED || how == (unsigned)OP1F_KEPT_MADE) tape_told = how; return; }
+    if (how != (unsigned)OP1F_KEPT_LOADED || which > 7u) return;
+    slots_told = slots_told | 1u << ((where == (unsigned)OP1F_KEEP_DRUM ? 8u : 0u) + which);
+}
+static void tape_file(char* file, u32 tape) { PRINT(file, 32, "t%i.bin", tape); }
+static void read_tape(u32 tape) {
+    char file[32];
+    tape_file(file, tape);
+    if (tape == 0u || op1f_read(CARD, PLACE_SEQS, file, &here, sizeof here) != (int)sizeof here || here.mark != MARK_TAPE) clear(&here, sizeof here);
+}
+static void write_tape(u32 tape, bool as_read) {                    // a slot whose sound never came while the tape was loaded: as it was read
+    static ByTape out;
+    char file[32];
+    out.mark = MARK_TAPE;
+    for (u32 i = 0; i < 16u; ++i) copy(&out.slot[i], as_read || kept.since[i] != tape ? &here.slot[i] : &kept.slot[i], sizeof(Plays));
+    tape_file(file, tape);
+    op1f_write(CARD, PLACE_SEQS, file, &out, sizeof out);
+}
+static u32 tape_known;                                              // the first tape was met
+static bool follow_tape() {                                         // false: not now, and nothing after it either
+    u32 how = tape_told;
+    if (how != 0u && &op1f_tape_aside != 0 && op1f_tape_aside() != 0) { tape_told = how = 0; }   // one beside the tape: its sounds do not come
+    if (how != 0u) {
+        char text[32];
+        int got = op1f_value_get(CARD, OP1F_KEEP_TAPE, 0, TAPE_KEY, text, sizeof text);
+        if (got == OP1F_NOT_NOW) return false;
+        u32 id = 0;
+        for (int i = 0; got > 0 && i < 5 && text[i] >= '0' && text[i] <= '9'; ++i) id = id * 10u + (u32)(text[i] - '0');
+        if (id > 60000u) id = 0;
+        tape_told = 0;
+        if (id > kept.next) { kept.next = (u16)id; kept_dirty = 1; }
+        bool made = how == (u32)OP1F_KEPT_MADE && id != 0u;         // a copy, with the id of the tape it was made from
+        if (tape_known == 0u && id == 0u) {                         // the start: the last tape, its id not written, or from version 1
+            if (kept.tape == 0u && any_own()) need_tape();
+            tape_untold = kept.tape != 0u;
+            read_tape(kept.tape);
+        } else if (id != kept.tape || made) {
+            if (kept.tape != 0u) {              // the tape left keeps what its slots play
+                for (u32 s = 0; s < 2u; ++s) if (kept.live[s] != 0u && stale[s] == 0u && seq_ask == 0u) keep_live(s);
+                write_names();
+                write_tape(kept.tape, false);
+            }
+            read_tape(id);
+            tape_untold = 0;
+            kept.tape = (u16)id;
+            if (made) {
+                kept.next = (u16)(kept.next + 1u);
+                kept.tape = kept.next;
+                tape_untold = 1;
+                if (here.mark == MARK_TAPE) write_tape(kept.tape, true);
+            } else if (id == 0u && any_own()) {
+                kept.next = (u16)(kept.next + 1u);
+                kept.tape = kept.next;
+                tape_untold = 1;
+            }
+            if (how == (u32)OP1F_KEPT_MADE && !made) for (u32 i = 0; i < 16u; ++i) kept.since[i] = kept.tape;   // a new tape: it begins with what plays
+            kept_dirty = 1;
+            op1f_log(3, LOG, __LINE__, "tape %i: %s", kept.tape, here.mark == MARK_TAPE ? "it keeps its slots" : "nothing kept with it");
+        } else if (tape_known == 0u) read_tape(id);
+        tape_known = 1;
+    }
+    if (tape_untold != 0u) {
+        char text[12];
+        PRINT(text, sizeof text, "%i", kept.tape);
+        int answer = op1f_value_set(CARD, OP1F_KEEP_TAPE, 0, TAPE_KEY, text);
+        if (answer == OP1F_NOT_NOW) return true;
+        tape_untold = 0;
+        if (answer < 0) op1f_log(2, LOG, __LINE__, "the tape did not take its id (%i)", answer);
+        else { tape_write = 1; KEY_THREAD_WAKE(); }
+    }
+    return true;
+}
+static void follow_sounds() {                                       // a sound on a slot: the owner's own pick, or the tape's
+    u32 mine = claims, told = slots_told;
+    if (mine != 0u) { claims = claims & ~mine; for (u32 i = 0; i < 16u; ++i) if (mine >> i & 1u) kept.since[i] = kept.tape; kept_dirty = 1; }
+    if (told == 0u) return;
+    slots_told = slots_told & ~told;
+    for (u32 i = 0; i < 16u; ++i) if ((told >> i & 1u) && kept.since[i] != kept.tape) {
+        if (kept.live[i >> 3] == (i & 7u) + 1u && stale[i >> 3] == 0u && seq_ask == 0u) keep_live(i >> 3);
+        kept.since[i] = kept.tape;
+        if (here.mark == MARK_TAPE) copy(&kept.slot[i], &here.slot[i], sizeof(Plays)); else clear(&kept.slot[i], sizeof(Plays));
+        find_loaded(i);
+        if (kept.live[i >> 3] == (i & 7u) + 1u) stale[i >> 3] = 1;
+        kept_dirty = 1;
+        op1f_log(3, LOG, __LINE__, "%s slot %i: tape %i's, %s", i >> 3 ? "drum" : "synth", (i & 7u) + 1u, kept.tape, kept.slot[i].own ? "with its sequencer" : "the shared sequencer");
+    }
 }
 static void scan() {                                                // the names on the disk, one folder a frame
     char* listed = (char*)op1f_memory(CARD, 1);
@@ -1174,6 +1348,8 @@ extern "C" void slot_presets_frame(const Op1fFrame* now) {
     if (pool == 0) pool = (Pool*)op1f_memory(CARD, 0);
     if (now->disk != 0u) return;
     if (!scanned) { scan(); return; }
+    if (!follow_tape()) return;
+    follow_sounds();
     if (changes_seen != changes) { changes_seen = changes; follow(); }
     load_wanted(0);
     load_wanted(1);

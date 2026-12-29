@@ -22,7 +22,7 @@ op1f_card_slot_presets_level:
 .global op1f_card_slot_presets
 .type op1f_card_slot_presets, STT_OBJECT
 op1f_card_slot_presets:
-    .long 0x44524143, 64, 7, 1
+    .long 0x44524143, 64, 7, 2
     .ascii "slot presets"
     .fill 4, 1, 0
     .long slot_presets_frame
@@ -32,7 +32,7 @@ op1f_card_slot_presets:
     .long op1f_card_slot_presets_folders
     .long 3
     .long op1f_card_slot_presets_asks
-    .long 3
+    .long 4
 .size op1f_card_slot_presets, .-op1f_card_slot_presets
 .global op1f_card_slot_presets_folders
 .type op1f_card_slot_presets_folders, STT_OBJECT
@@ -59,6 +59,7 @@ op1f_card_slot_presets_asks:
     .long 4, 36, op1f_card_slot_presets_ask_0
     .long 4, 36, op1f_card_slot_presets_ask_1
     .long 10, 708, op1f_card_slot_presets_ask_2
+    .long 6, 324, op1f_card_slot_presets_ask_3
 .size op1f_card_slot_presets_asks, .-op1f_card_slot_presets_asks
 .global op1f_card_slot_presets_ask_0
 .type op1f_card_slot_presets_ask_0, STT_OBJECT
@@ -107,3 +108,21 @@ op1f_card_slot_presets_ask_2:
     .fill 8, 1, 0
     .fill 588, 1, 0
 .size op1f_card_slot_presets_ask_2, .-op1f_card_slot_presets_ask_2
+.global op1f_card_slot_presets_ask_3
+.type op1f_card_slot_presets_ask_3, STT_OBJECT
+op1f_card_slot_presets_ask_3:
+    .long 324
+    .ascii "slot_presets"
+    .fill 4, 1, 0
+    .long 0
+    .long 0
+    .long slot_presets_changed
+    .long 2
+    .ascii "slot_presets_tape"
+    .fill 15, 1, 0
+    .long 4
+    .ascii "slot_presets_slot"
+    .fill 15, 1, 0
+    .long 3
+    .fill 216, 1, 0
+.size op1f_card_slot_presets_ask_3, .-op1f_card_slot_presets_ask_3

@@ -58,6 +58,8 @@ To save a sound alone, hold `T1` for two seconds.
 
 A slot that plays a slot preset has its own sequencer. It comes back with the slot, with your changes. The other slots share one, as before.
 
+With the pack tape recall, each tape keeps its slots' sequencers.
+
 > If the next slot uses another type of sequencer, the sequence stops. Play a note to start the new one.
 
 To share one sequencer between all slots, press `shift` + `COM`, then `T1`, and set SEQ to SHARED under PACKS.

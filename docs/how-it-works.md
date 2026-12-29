@@ -15,7 +15,9 @@ Source: `slot_presets.cpp`, `slot_presets.s`.
 
 - **The sound** is written and read by open-field (`op1f_sound_save`, `op1f_sound_load`), with its sample and what other packs keep on it.
 - **The sequencer** is a file beside it: its type, on or off, and the JSON the firmware itself writes for that sequencer in `user/op1.json`.
-- **A sequencer for each slot.** At a change of slot, the one that plays is written to `user/pf/slot-seq/`, and the new slot's is read. `0` in a file's name is the shared one, `1` to `8` a slot's.
+- **A sequencer for each slot.** At a change of slot, the one that plays is written to `user/pf/slot-seq/`, and the new slot's is read. `synth-0.json` and `drum-0.json` are the shared ones; `t<N>-synth-<slot>.json` is a slot's, on tape N.
+- **Tapes.** The pack keeps a number with each tape (`op1f_value_set`), and `t<N>.bin` says what its slots play. After a change of tape, a slot takes the new tape's sequencer when a sound the owner did not pick is loaded onto it: tape recall bringing the tape's own back. Without such a pack the sounds stay, and so do the sequencers.
+- **Restart.** The unit does not keep whether the sequencer was on. The pack notes it, and turns a slot's own back on at the start.
 - **Keys and knobs in the list.** The browser's controller is one object, made once. At the first list, the pack gives it a copy of its table of functions, with three of ours in it. They pass on every list that is not our own.
 - **Files.** `<folder>/<name>.json` is the sound, `.raw` its sample, `.seq` the sequencer.
 - **Threads.** The browser, the popup and the switch of a sequencer run on the key thread. Files and the sequencers' data belong to the display thread.

@@ -1,3 +1,4 @@
 {"changes": [
+  {"version": 2, "date": "2026-12-29", "items": ["With tape recall, each tape keeps its own sequencers: a tape no longer takes the one that was playing.", "After a restart, a slot's sequencer is on again if it was on."]},
   {"version": 1, "date": "2026-12-29", "items": ["First version: save a whole slot, sound and sequencer, and load it on any slot.", "Slot presets have their own list, with folders.", "Each slot that plays a slot preset keeps its own sequencer."]}
 ]}

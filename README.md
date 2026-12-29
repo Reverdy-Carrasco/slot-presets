@@ -8,8 +8,6 @@ An [open-field](https://github.com/LaP0573/open-field) pack for the OP-1 Field (
 
 *Captured in the op1emu emulator.*
 
-> **Version 1 has only been tested in the emulator so far.** The test on a real OP-1 Field is under way.
-
 ## Use
 
 | To | Do this |
@@ -38,6 +36,8 @@ On a stock unit, the eight slots share one sequencer: it keeps playing when you 
 
 With this pack, **a slot that plays a slot preset has its own sequencer**. Leave the slot and its sequencer is put aside; come back and it returns, with your changes, after a restart too. The other slots still share one.
 
+With **tape recall**, which gives each tape its own sounds, each tape keeps its slots' sequencers too.
+
 If the next slot uses another type of sequencer, the sequence stops: play a note to start the new one.
 
 To keep one sequencer for all slots, set **SEQ** to **SHARED** in the PACKS settings (SHIFT + COM, T1). Loading a slot preset then replaces that one sequencer.
@@ -56,14 +56,18 @@ If the unit does not start, hold `Help` at boot to disable all packs, then delet
 - **Engines, effects and LFOs from other packs** are saved with the sound, by open-field itself.
 - **Sequencers from other packs:** a slot preset recalls which one was chosen, and whether it was on. It does not keep its notes.
 - [fx presets](https://github.com/Reverdy-Carrasco/fx-presets), [lfo presets](https://github.com/Reverdy-Carrasco/lfo-presets) and [sequencer presets](https://github.com/Reverdy-Carrasco/sequencer-presets) work beside it.
+- **tape recall**: works beside it; the sequencers follow the tape.
 - **seqslots** also gives each slot a sequencer. The two have not been tried together: use one or the other.
+
+Version 2 was tried on an OP-1 Field.
 
 ## Checked in the emulator
 
 - save, load, rename, move and delete, on synth and drum;
 - the unit's seven sequencers come back with the same data, after a load and after a change of slot;
 - samples and drum kits are copied with the preset; an engine from another pack comes back;
-- everything is still there after a restart;
+- everything is still there after a restart, and the sequencer is on again if it was on;
+- changing tape with tape recall, back and forth between two tapes (synth side);
 - damaged files, a full list, and loads while notes are held;
 - 25 other packs together.
 
@@ -72,7 +76,9 @@ If the unit does not start, hold `Help` at boot to disable all packs, then delet
 - 400 slot presets and 64 folders in all.
 - A folder's name uses `a-z`, `0-9`, `_` and `-`, 16 characters at most.
 - The screen can freeze for a moment when the sequencer changes with the slot: up to 87 ms measured, with FINGER.
-- Not tried yet: changing tape with **tape recall** while slot presets are loaded.
+- PATTERN: its direction is not kept over a restart. The stock unit does the same.
+- Not tried yet: copying a tape while slot presets are loaded.
+- Coming from version 1, the sequencers already kept go to the tape loaded at the first start. On other tapes, load the slot presets again once.
 
 Presets are files in `user/pf/slot-synth/` and `user/pf/slot-drum/`. They stay there if you remove the pack.
 
