@@ -66,7 +66,7 @@ If the unit does not start, hold `Help` at boot to disable all packs, then delet
 - **Sequencers from other packs:** a slot preset recalls which one was chosen, and whether it was on. It does not keep its notes.
 - [fx presets](https://github.com/Reverdy-Carrasco/fx-presets), [lfo presets](https://github.com/Reverdy-Carrasco/lfo-presets) and [sequencer presets](https://github.com/Reverdy-Carrasco/sequencer-presets) work beside it.
 - **tape recall**: works beside it, version 9 included; the sequencers follow the tape.
-- **seqslots** also gives each slot a sequencer. The two have not been tried together: use one or the other.
+- **seqslots**, by hasis, came first with the idea of a sequencer for each slot: it brings back which one a synth slot uses. In the emulator, the two run side by side. slot presets does that part already, notes included.
 
 Version 5 was tried on an OP-1 Field, export and import of a tape included, with a tape recall not published yet.
 
@@ -115,3 +115,7 @@ python3 -I tools/pack_build.py build3 \
 Built with open-field commit `f30430a` and open-xy commit `f10f6bd`.
 
 No firmware binary is in this repository.
+
+## License
+
+MIT, see [LICENSE](LICENSE). By Reverdy-Carrasco, on top of [open-field](https://github.com/LaP0573/open-field).
