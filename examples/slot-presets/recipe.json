@@ -1,7 +1,7 @@
 {
   "about": "Presets for a whole slot: its sound with envelope, effect and LFO, and its sequencer. Slot held for two seconds: saves it. Shift and slot: the slot presets, in folders of their own. Shift and T1: the unit's sounds and engines in one list; T1 held saves a sound.",
   "name": "slot presets",
-  "version": 5,
+  "version": 6,
   "interface": 1,
   "build": "build_slot_presets",
   "sources": [

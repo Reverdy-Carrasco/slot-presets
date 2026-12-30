@@ -70,6 +70,8 @@ If the unit does not start, hold `Help` at boot to disable all packs, then delet
 
 Version 5 was tried on an OP-1 Field, export and import of a tape included, with a tape recall not published yet.
 
+Version 6 fixes two cases where notes were lost with tape recall. It was checked in the emulator; the test on a unit is still to come. Coming from version 5, open the synth side and the drum side once before you install it.
+
 ## Checked in the emulator
 
 - save, load, rename, move and delete, on synth and drum;
