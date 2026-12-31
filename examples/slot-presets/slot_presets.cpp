@@ -353,9 +353,29 @@ static void head_of_list(u32 side, u32 slot) {                      // the sign 
     FN(void (*)(void*, u32, u32), 0x8fc32088u)(BROWSER(), side ? 0x8400ea94u : 0x8401388cu, slot);
 }
 
+// The unit's own list, opened while there is no slot preset on that side: its observer gets a copy of its table with our
+// pick before the unit's, so that a sound picked there counts as the owner's, not as one a tape brought.
+static u32 watched[2][25], watched_pick[2], watched_slot[2];
+static void watched_picked(u32 side, void* real, u32 id) {
+    if (watched_slot[side] < 8u) claims = claims | 1u << (side * 8u + watched_slot[side]);
+    FN(VPU, watched_pick[side])(real, id);
+}
+static void watched_synth(void* real, u32 id) { watched_picked(0, real, id); }
+static void watched_drum(void* real, u32 id) { watched_picked(1, real, id); }
+static void watch(void* real, u32 side, u32 slot) {
+    watched_slot[side] = slot;
+    u32 mine = (u32)&watched[side][2];
+    if (W((u32)real) == mine) return;
+    for (u32 i = 0; i < 25u; ++i) watched[side][i] = W(W((u32)real) - 8u + i * 4u);
+    watched_pick[side] = watched[side][2 + 10];
+    watched[side][2 + 10] = side ? (u32)&watched_drum : (u32)&watched_synth;
+    W((u32)real) = mine;
+}
+
 // shift + a slot.
 extern "C" void slot_presets_slots(void* real, u32 slot) {
     u32 side = SIDE;
+    watch(real, side, slot);
     if (!scanned || slot > 7u || many(side) == 0u) { FN(VPU, slot_presets_room_slots[side])(real, slot); return; }
     list = SLOTS; list_side = side; list_slot = slot;
     build_slots();
@@ -368,6 +388,7 @@ extern "C" void slot_presets_slots(void* real, u32 slot) {
 extern "C" void slot_presets_sounds(void* real, u32 slot) {
     u32 side = SIDE;
     if (ours() && MODE() == MODE_BROWSER) return;
+    watch(real, side, slot);
     if (!scanned || slot > 7u || many(side) == 0u) { FN(VPU, slot_presets_room_sounds[side])(real, slot); return; }
     list = SOUNDS; list_side = side; list_slot = slot;
     if (!build_sounds()) { FN(VPU, slot_presets_room_sounds[side])(real, slot); return; }
@@ -1026,6 +1047,12 @@ struct Kept {
     Plays slot[16];
     u8 full[2], used[2];                                            // types with something in the unit's memory; those of them the slot in play used since their file
 };
+// A slot may play what came with another tape than the one loaded: tape recall's PER TAPE off, or a tape changed before its
+// sounds came. Written on, it is `LOOSE`: files of its own, no tape's, so nothing a tape keeps is written over. When a tape
+// brings its sounds again, the slot's go to the tape they were written on.
+enum { LOOSE = 0xffff };
+static u16 loose_of[16];                                            // that tape; 0 not known
+static u32 sounds_came, sounds_ms;                                  // since the tape was loaded: a sound it brought; when the last came, or the tape
 enum { STALE = 0x80 };                                              // in the file's `on`: the unit still plays another tape's there (since version 6)
 enum { KEPT_2 = sizeof(Kept) - 4 };                                 // version 2's ends before `full`
 struct Kept1 { u32 mark; u8 own[2], live[2]; char folder[16][20], name[16][NAME]; };   // version 1
@@ -1113,11 +1140,31 @@ static void files_of(u32 i, u32 tape) {                             // the slot'
     kept.slot[i].file = (u16)tape;
     kept_dirty = 1;
 }
-static void keep_live(u32 side) {                                   // the one that plays now, into its files
+static bool same_files(const char* a, const char* b);
+static bool foreign(u32 i) { return kept.since[i] != kept.tape && kept.since[i] != (u32)LOOSE; }
+static void loosen(u32 i) {                                         // the slot in play of a side
+    loose_of[i] = now_ms - sounds_ms < 5000u ? kept.since[i] : kept.tape;   // just after a change of tape it is still the old one's
+    files_of(i, LOOSE);
+    kept.since[i] = LOOSE;
+    kept_dirty = 1;
+    op1f_log(3, LOG, __LINE__, "%s slot %i: written on, no tape's for now", i >> 3 ? "drum" : "synth", (i & 7u) + 1u);
+}
+static void loosen_changed(u32 side) {                              // another tape's that plays: loose once it is not as its file has it
+    u32 i = side * 8u + kept.live[side] - 1u;
+    char was[96], is[96];
+    if (!foreign(i)) return;
+    if (live_path(was, side, kept.live[side]) && path_in(is, PLACE_SEQS, "now.json") && capture(side, is, SEQ_PICKED(side)) && same_files(was, is)) return;
+    loosen(i);
+}
+static void keep_live(u32 side, bool as_it_came = false) {          // the one that plays now, into its files
     u32 whose = kept.live[side], i = side * 8u + whose - 1u;
     char path[96];
     if (whose == 0u || kept.slot[i].own == 0u) return;              // none
     need_tape();
+    if (!as_it_came) {
+        loosen_changed(side);
+        if (foreign(i)) return;                                     // as it was: its tape's files have it
+    }
     files_of(i, kept.since[i]);                                     // the tape its sound came with, which is not always the one loaded
     while (kept.used[side] & ~picked_bit(side)) keep_type(side, lowest(kept.used[side] & ~picked_bit(side)));
     kinds[i] = is_on(side) ? (u8)(SEQ_PICKED(side) + 1u) : (u8)KIND_OFF;
@@ -1188,6 +1235,7 @@ static void follow_slot() {
         q->own = 1;
         q->types = 0;
         q->file = kept.since[side * 8u + slot];
+        if (foreign(side * 8u + slot)) loosen(side * 8u + slot);
         kept_dirty = 1;
     }
     if (SEQ_PICKED(side) != picked_was[side]) { picked_was[side] = SEQ_PICKED(side); picked_since[side] = now_ms; }
@@ -1196,6 +1244,8 @@ static void follow_slot() {
     if (q->own == 0u) return;
     if (bit & ~kept.used[side]) { kept.used[side] = (u8)(kept.used[side] | bit); kept.full[side] = (u8)(kept.full[side] | bit); kept_dirty = 1; }
     if ((kept.used[side] & ~bit) != 0u && now_ms - picked_since[side] > 500u) {   // not while the owner looks through the types
+        loosen_changed(side);
+        if (foreign(side * 8u + slot)) return;
         files_of(side * 8u + slot, kept.since[side * 8u + slot]);
         keep_type(side, lowest(kept.used[side] & ~bit));
     }
@@ -1575,6 +1625,77 @@ extern "C" void* slot_presets_found(void* behaviour, const char* name) {
     return object;
 }
 
+static bool same_files(const char* a, const char* b) {
+    static char other[PIECE];
+    int size = FILE_SIZE(a);
+    if (size <= 0 || FILE_SIZE(b) != size) return false;
+    int x = OPEN_FILE(a, "rb"), y = OPEN_FILE(b, "rb");
+    bool good = x >= 0 && y >= 0;
+    for (int left = size; good && left > 0;) {
+        int n = left < (int)PIECE ? left : (int)PIECE;
+        good = READ_FILE(piece, n, x) == n && READ_FILE(other, n, y) == n;
+        for (int k = 0; good && k < n; ++k) good = piece[k] == other[k];
+        left -= n;
+    }
+    if (x >= 0) CLOSE_FILE(x);
+    if (y >= 0) CLOSE_FILE(y);
+    return good;
+}
+static void copy_file(const char* from, const char* to) {
+    int size = FILE_SIZE(from);
+    int x = size > 0 && size <= (int)PIECE_MOST ? OPEN_FILE(from, "rb") : -1, y = x >= 0 ? OPEN_FILE(to, "w+b") : -1;
+    bool good = y >= 0;
+    for (int left = size; good && left > 0;) {
+        int n = left < (int)PIECE ? left : (int)PIECE;
+        good = READ_FILE(piece, n, x) == n && WRITE_FILE(piece, n, y) == n;
+        left -= n;
+    }
+    if (x >= 0) CLOSE_FILE(x);
+    if (y >= 0) CLOSE_FILE(y);
+    if (y >= 0 && !good) REMOVE_FILE(to);
+}
+static void copy_slot(u32 i, Plays* q, u32 tape) {                  // the slot's files once more, as this tape's
+    char key[40], from[96], to[96];
+    if (q->own == 0u || q->file == tape) return;
+    for (u32 k = 0; k <= (u32)HOLD; ++k) if (k == (u32)HOLD || (q->types >> k & 1u)) {
+        slot_key(key, i, k == (u32)HOLD ? 0 : OWN[k]);
+        slot_file(from, q->file, key);
+        slot_file(to, tape, key);
+        copy_file(from, to);
+    }
+    q->file = (u16)tape;
+}
+static void settle_loose(u32 i) {                                   // to the tape it was written on, whose sounds are being changed for others
+    static ByTape of;
+    char file[32];
+    u32 tape = loose_of[i];
+    loose_of[i] = 0;
+    if (tape == 0u || kept.slot[i].own == 0u) return;
+    write_names();
+    Plays q;
+    copy(&q, &kept.slot[i], sizeof q);
+    copy_slot(i, &q, tape);
+    if (tape == kept.tape) { here.mark = MARK_TAPE; copy(&here.slot[i], &q, sizeof q); return; }
+    tape_file(file, tape);
+    if (op1f_read(CARD, PLACE_SEQS, file, &of, sizeof of) != (int)sizeof of || of.mark != MARK_TAPE) { clear(&of, sizeof of); of.mark = MARK_TAPE; }
+    copy(&of.slot[i], &q, sizeof q);
+    op1f_write(CARD, PLACE_SEQS, file, &of, sizeof of);
+    op1f_log(3, LOG, __LINE__, "%s slot %i: what was written goes to tape %i", i >> 3 ? "drum" : "synth", (i & 7u) + 1u, tape);
+}
+static bool per_tape_off() {                                        // tape recall's setting, as the base keeps it; asked only where a tape is made
+    static const char LINE[] = "tape recall/PER TAPE=0";
+    int size = FILE_SIZE("user/pf/.options"), h = size > 0 && size <= (int)PIECE ? OPEN_FILE("user/pf/.options", "rb") : -1;
+    if (h < 0) return false;
+    bool good = READ_FILE(piece, size, h) == size, found = false;
+    CLOSE_FILE(h);
+    for (int at = 0; good && !found && at + (int)sizeof LINE - 1 <= size; ++at) {
+        u32 n = 0;
+        while (LINE[n] != 0 && piece[at + (int)n] == LINE[n]) ++n;
+        found = LINE[n] == 0;
+    }
+    return found;
+}
+
 static u32 number_in_text(const char* text, int got) {
     u32 id = 0;
     for (int i = 0; i < got && i < 5 && text[i] >= '0' && text[i] <= '9'; ++i) id = id * 10u + (u32)(text[i] - '0');
@@ -1606,6 +1727,7 @@ static int loaded_place() {                                         // -1 not no
 static u32 tape_known;                                              // the first tape was met
 static u32 bringing, bring_all;                                     // a file taken apart; the tape is the one that was loaded: for all its slots at once
 static u32 bring_files;                                             // the tape's own slots, whose files are another tape's: copies for this one
+static u32 bring_keep;                                              // a copy: the tape it was made from
 static ByTape shared;                                               // those slots, as they were
 static u32 disk_was;
 static char bring_path[96];
@@ -1635,15 +1757,16 @@ static bool follow_tape() {                                         // false: no
         }
         copy(&here, &in.got, sizeof here);
         write_tape(kept.tape, true);
-        u32 many_own = 0;
+        u32 many_own = 0, left_as = 0;
         for (u32 i = 0; i < 16u; ++i) {
             many_own += here.slot[i].own;
             if (bring_all == 0u || bring_files != 0u) continue;
+            if (bring_keep != 0u && kept.since[i] != bring_keep) { left_as |= 1u << i; continue; }   // a copy made while the slot played what is not its tape's
             kept.since[i] = kept.tape;
             copy(&kept.slot[i], &here.slot[i], sizeof(Plays));
             find_loaded(i);
         }
-        if (bring_all != 0u && bring_files == 0u) stale[0] = stale[1] = 1;
+        for (u32 k = 0; k < 2u; ++k) if (bring_all != 0u && bring_files == 0u && (kept.live[k] == 0u || !(left_as >> (k * 8u + kept.live[k] - 1u) & 1u))) stale[k] = 1;
         bring_files = 0;
         kept_dirty = 1;
         op1f_log(3, LOG, __LINE__, "tape %i: %i sequencer(s) taken from a file", kept.tape, many_own);
@@ -1669,7 +1792,18 @@ static bool follow_tape() {                                         // false: no
             tape_untold = kept.tape != 0u;
             read_tape(kept.tape);
         } else if (id != kept.tape || twin || brought) {
-            if (kept.tape != 0u) { flush(); write_tape(kept.tape, false); }   // the tape left keeps what its slots play
+            if (kept.tape != 0u) {                                  // the tape left keeps what its slots play
+                flush();
+                for (u32 i = 0; i < 16u; ++i) if (kept.since[i] == (u32)LOOSE && sounds_came == 0u) loose_of[i] = (u16)kept.tape;
+                if (how == (u32)OP1F_KEPT_MADE && !per_tape_off()) for (u32 i = 0; i < 16u; ++i) if (kept.since[i] == (u32)LOOSE && loose_of[i] == kept.tape) {
+                    copy_slot(i, &kept.slot[i], kept.tape);         // the one just made begins as this one is
+                    kept.since[i] = kept.tape;
+                    loose_of[i] = 0;
+                }
+                write_tape(kept.tape, false);
+            }
+            sounds_came = 0;
+            sounds_ms = now_ms;
             read_tape(id);
             tape_untold = 0;
             kept.tape = (u16)id;
@@ -1679,6 +1813,7 @@ static bool follow_tape() {                                         // false: no
                 in_begin(bring_path, kept.tape);
                 bringing = 1;
                 bring_all = id == was || tape_known == 0u;
+                bring_keep = !brought && tape_known != 0u ? was : 0u;
             } else if (twin || (id == 0u && any_own())) new_id();
             if (fresh) for (u32 i = 0; i < 16u; ++i) kept.since[i] = kept.tape;   // it begins with what plays
             kept_dirty = 1;
@@ -1720,13 +1855,21 @@ static bool computer_left() {                                       // the MTP m
     ids_again();
     return true;
 }
+static void own_pick(u32 i) {                                       // the owner put a sound on it himself: the slot is this tape's, with what it plays
+    if (kept.live[i >> 3] == (i & 7u) + 1u && stale[i >> 3] == 0u) files_of(i, kept.tape); else copy_slot(i, &kept.slot[i], kept.tape);
+    kept.since[i] = kept.tape;
+    loose_of[i] = 0;
+}
 static void follow_sounds() {                                       // a sound on a slot: the owner's own pick, or the tape's
     u32 mine = claims, told = slots_told;
-    if (mine != 0u) { claims = claims & ~mine; for (u32 i = 0; i < 16u; ++i) if (mine >> i & 1u) kept.since[i] = kept.tape; kept_dirty = 1; }
+    if (mine != 0u) { claims = claims & ~mine; for (u32 i = 0; i < 16u; ++i) if ((mine >> i & 1u) && kept.since[i] != kept.tape) own_pick(i); kept_dirty = 1; }
     if (told == 0u) return;
     slots_told = slots_told & ~told;
     for (u32 i = 0; i < 16u; ++i) if ((told >> i & 1u) && kept.since[i] != kept.tape) {
-        if (kept.live[i >> 3] == (i & 7u) + 1u && stale[i >> 3] == 0u && seq_ask == 0u) keep_live(i >> 3);
+        if (kept.live[i >> 3] == (i & 7u) + 1u && stale[i >> 3] == 0u && seq_ask == 0u) keep_live(i >> 3, true);
+        if (kept.since[i] == (u32)LOOSE) settle_loose(i);
+        sounds_came = 1;
+        sounds_ms = now_ms;
         kept.since[i] = kept.tape;
         if (here.mark == MARK_TAPE) copy(&kept.slot[i], &here.slot[i], sizeof(Plays)); else clear(&kept.slot[i], sizeof(Plays));
         find_loaded(i);

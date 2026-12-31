@@ -72,6 +72,8 @@ Version 5 was tried on an OP-1 Field, export and import of a tape included, with
 
 Version 6 fixes two cases where notes were lost with tape recall. It was checked in the emulator, then tried on an OP-1 Field. Coming from version 5, open the synth side and the drum side once before you install it.
 
+Version 7 fixes two more, both met with tape recall's PER TAPE turned off or right after a new tape is made. Notes you write on a slot that still plays another tape's sequencer no longer change that tape: when PER TAPE is on again, they go with the tape they were written on. It was checked in the emulator, then tried on an OP-1 Field.
+
 ## Checked in the emulator
 
 - save, load, rename, move and delete, on synth and drum;

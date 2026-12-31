@@ -22,7 +22,7 @@ op1f_card_slot_presets_level:
 .global op1f_card_slot_presets
 .type op1f_card_slot_presets, STT_OBJECT
 op1f_card_slot_presets:
-    .long 0x44524143, 64, 7, 6
+    .long 0x44524143, 64, 7, 7
     .ascii "slot presets"
     .fill 4, 1, 0
     .long slot_presets_frame
